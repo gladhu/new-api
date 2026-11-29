@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"strconv"
 	"strings"
 
 	"github.com/QuantumNous/new-api/common"
@@ -159,6 +160,13 @@ func ResponsesHelper(c *gin.Context, info *relaycommon.RelayInfo) (newAPIError *
 						if stripped {
 							stripSearchContentTypesFromRelayRequest(info.Request)
 							retryReason = "rejected search_content_types in web search tool, retrying after stripping search_content_types"
+						}
+					case isToolMaxLengthExceededError(httpResp.StatusCode, newAPIError):
+						limit := parseToolMaxLengthLimit(newAPIError)
+						strippedBody, stripped = stripToolMaxLengthFromResponsesBody(rawBody, limit)
+						if stripped {
+							stripToolMaxLengthFromRelayRequest(info.Request, limit)
+							retryReason = fmt.Sprintf("rejected maxLength > %d in tool parameters, retrying after stripping oversized maxLength", limit)
 						}
 					}
 					if !stripped {
@@ -520,6 +528,10 @@ func stripSearchContentTypesFromTools(raw json.RawMessage) (json.RawMessage, boo
 }
 
 func stripSearchContentTypesFromInputTools(raw json.RawMessage) (json.RawMessage, bool) {
+	return mutateInputToolsInResponsesArray(raw, stripSearchContentTypesFromToolSlice)
+}
+
+func mutateInputToolsInResponsesArray(raw json.RawMessage, mutate func([]any) bool) (json.RawMessage, bool) {
 	if len(raw) == 0 || common.GetJsonType(raw) != "array" {
 		return raw, false
 	}
@@ -537,7 +549,7 @@ func stripSearchContentTypesFromInputTools(raw json.RawMessage) (json.RawMessage
 		if !ok {
 			continue
 		}
-		if stripSearchContentTypesFromToolSlice(tools) {
+		if mutate(tools) {
 			changed = true
 		}
 	}
@@ -564,4 +576,185 @@ func stripSearchContentTypesFromToolSlice(tools []any) bool {
 		}
 	}
 	return changed
+}
+
+const defaultToolMaxLengthLimit = 10000
+
+func isToolMaxLengthExceededError(statusCode int, err *types.NewAPIError) bool {
+	if statusCode != http.StatusBadRequest || err == nil {
+		return false
+	}
+	msg := strings.ToLower(err.Error())
+	if !strings.Contains(msg, "maxlength") {
+		return false
+	}
+	if !strings.Contains(msg, "must not exceed") && !strings.Contains(msg, "exceed") {
+		return false
+	}
+	return strings.Contains(msg, "tools[") || strings.Contains(msg, "parameters")
+}
+
+func parseToolMaxLengthLimit(err *types.NewAPIError) int {
+	if err == nil {
+		return defaultToolMaxLengthLimit
+	}
+	msg := strings.ToLower(err.Error())
+	const marker = "must not exceed "
+	idx := strings.Index(msg, marker)
+	if idx < 0 {
+		return defaultToolMaxLengthLimit
+	}
+	rest := strings.TrimSpace(msg[idx+len(marker):])
+	end := 0
+	for end < len(rest) && rest[end] >= '0' && rest[end] <= '9' {
+		end++
+	}
+	if end == 0 {
+		return defaultToolMaxLengthLimit
+	}
+	limit, convErr := strconv.Atoi(rest[:end])
+	if convErr != nil || limit <= 0 {
+		return defaultToolMaxLengthLimit
+	}
+	return limit
+}
+
+func stripToolMaxLengthFromRelayRequest(request any, limit int) {
+	switch req := request.(type) {
+	case *dto.OpenAIResponsesRequest:
+		if cleaned, ok := stripToolMaxLengthFromTools(req.Tools, limit); ok {
+			req.Tools = cleaned
+		}
+		if cleaned, ok := stripToolMaxLengthFromInputTools(req.Input, limit); ok {
+			req.Input = cleaned
+		}
+	case *dto.OpenAIResponsesCompactionRequest:
+		if cleaned, ok := stripToolMaxLengthFromTools(req.Tools, limit); ok {
+			req.Tools = cleaned
+		}
+		if cleaned, ok := stripToolMaxLengthFromInputTools(req.Input, limit); ok {
+			req.Input = cleaned
+		}
+	}
+}
+
+func stripToolMaxLengthFromResponsesBody(body []byte, limit int) ([]byte, bool) {
+	if len(body) == 0 {
+		return nil, false
+	}
+	updatedBody := body
+	changed := false
+
+	toolsResult := gjson.GetBytes(updatedBody, "tools")
+	if toolsResult.Exists() && toolsResult.IsArray() {
+		if cleanedTools, ok := stripToolMaxLengthFromTools(json.RawMessage(toolsResult.Raw), limit); ok {
+			nextBody, err := sjson.SetRawBytes(updatedBody, "tools", cleanedTools)
+			if err == nil {
+				updatedBody = nextBody
+				changed = true
+			}
+		}
+	}
+
+	inputResult := gjson.GetBytes(updatedBody, "input")
+	if inputResult.Exists() && inputResult.IsArray() {
+		if cleanedInput, ok := stripToolMaxLengthFromInputTools(json.RawMessage(inputResult.Raw), limit); ok {
+			nextBody, err := sjson.SetRawBytes(updatedBody, "input", cleanedInput)
+			if err == nil {
+				updatedBody = nextBody
+				changed = true
+			}
+		}
+	}
+
+	if !changed {
+		return nil, false
+	}
+	return updatedBody, true
+}
+
+func stripToolMaxLengthFromTools(raw json.RawMessage, limit int) (json.RawMessage, bool) {
+	if len(raw) == 0 || common.GetJsonType(raw) != "array" {
+		return raw, false
+	}
+	var tools []any
+	if err := common.Unmarshal(raw, &tools); err != nil {
+		return raw, false
+	}
+	if !stripToolMaxLengthFromToolSlice(tools, limit) {
+		return raw, false
+	}
+	cleaned, err := common.Marshal(tools)
+	if err != nil {
+		return raw, false
+	}
+	return cleaned, true
+}
+
+func stripToolMaxLengthFromInputTools(raw json.RawMessage, limit int) (json.RawMessage, bool) {
+	return mutateInputToolsInResponsesArray(raw, func(tools []any) bool {
+		return stripToolMaxLengthFromToolSlice(tools, limit)
+	})
+}
+
+func stripToolMaxLengthFromToolSlice(tools []any, limit int) bool {
+	changed := false
+	for _, tool := range tools {
+		toolMap, ok := tool.(map[string]any)
+		if !ok {
+			continue
+		}
+		if parameters, ok := toolMap["parameters"]; ok {
+			if stripSchemaMaxLengthExceeding(parameters, limit) {
+				changed = true
+			}
+		}
+		if fn, ok := toolMap["function"].(map[string]any); ok {
+			if parameters, ok := fn["parameters"]; ok {
+				if stripSchemaMaxLengthExceeding(parameters, limit) {
+					changed = true
+				}
+			}
+		}
+	}
+	return changed
+}
+
+func stripSchemaMaxLengthExceeding(node any, limit int) bool {
+	changed := false
+	switch value := node.(type) {
+	case map[string]any:
+		if exceedsMaxLengthLimit(value["maxLength"], limit) {
+			delete(value, "maxLength")
+			changed = true
+		}
+		for _, child := range value {
+			if stripSchemaMaxLengthExceeding(child, limit) {
+				changed = true
+			}
+		}
+	case []any:
+		for _, child := range value {
+			if stripSchemaMaxLengthExceeding(child, limit) {
+				changed = true
+			}
+		}
+	}
+	return changed
+}
+
+func exceedsMaxLengthLimit(value any, limit int) bool {
+	switch n := value.(type) {
+	case float64:
+		return n > float64(limit)
+	case int:
+		return n > limit
+	case int64:
+		return n > int64(limit)
+	case json.Number:
+		f, err := n.Float64()
+		return err == nil && f > float64(limit)
+	default:
+		return false
+	}
 }
