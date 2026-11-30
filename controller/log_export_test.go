@@ -210,6 +210,32 @@ func TestWriteUsageLogsXLSX_detailedColumns(t *testing.T) {
 	require.Contains(t, joined[32], `"cache_tokens": 100`)
 }
 
+func TestNewUsageLogsWorkbookSplitsAfterSheetRowLimit(t *testing.T) {
+	logs := []*model.Log{
+		{CreatedAt: 1700000000, ModelName: "a", TokenName: "t"},
+		{CreatedAt: 1700000001, ModelName: "b", TokenName: "t"},
+		{CreatedAt: 1700000002, ModelName: "c", TokenName: "t"},
+	}
+	file, err := newUsageLogsSheet(usageLogExportHeaders, 2, len(logs), func(i int) []interface{} {
+		return usageLogExportRow(logs[i], time.UTC)
+	})
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = file.Close() })
+
+	require.Equal(t, []string{"usage", "usage_2"}, file.GetSheetList())
+	first, err := file.GetRows("usage")
+	require.NoError(t, err)
+	require.Len(t, first, 3)
+	require.Equal(t, "a", first[1][1])
+	require.Equal(t, "b", first[2][1])
+
+	second, err := file.GetRows("usage_2")
+	require.NoError(t, err)
+	require.Len(t, second, 2)
+	require.Equal(t, first[0], second[0])
+	require.Equal(t, "c", second[1][1])
+}
+
 func TestTruncateExcelCell_keepsWorkbookWithinCellLimit(t *testing.T) {
 	long := strings.Repeat("测", excelCellMaxChars+8)
 	require.Equal(t, excelCellMaxChars, len([]rune(truncateExcelCell(long))))

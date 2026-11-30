@@ -569,7 +569,7 @@ func fillLogChannelNames(logs []*Log) error {
 	return nil
 }
 
-const adminUserLogExportMaxRows = 1000000
+const adminUserLogExportMaxRows = 5000000
 
 // usageLogExportColumns are the only log fields needed to build the slim Excel export.
 const usageLogExportColumns = "logs.created_at, logs.model_name, logs.token_name, logs.prompt_tokens, logs.completion_tokens, logs.quota, logs.other"
