@@ -18,10 +18,6 @@ import (
 
 const usageLogXLSXContentType = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
 
-// usageLogExportRowsPerSheet is the maximum number of log rows on one worksheet.
-// The header occupies row 1 and is not included in this count.
-const usageLogExportRowsPerSheet = 1000000
-
 // usageLogExportDownloadChunkBytes is the write/log step size during download.
 // 1 MiB keeps progress logs useful without flooding the log file.
 const usageLogExportDownloadChunkBytes = 1 << 20
@@ -159,7 +155,7 @@ func newUsageLogsWorkbook(logs []*model.Log, loc *time.Location) (*excelize.File
 	if loc == nil {
 		loc = time.Local
 	}
-	return newUsageLogsSheet(usageLogExportHeaders, usageLogExportRowsPerSheet, len(logs), func(i int) []interface{} {
+	return newUsageLogsSheet(usageLogExportHeaders, len(logs), func(i int) []interface{} {
 		return usageLogExportRow(logs[i], loc)
 	})
 }
@@ -168,61 +164,41 @@ func newUsageLogsDetailedWorkbook(logs []*model.Log, loc *time.Location) (*excel
 	if loc == nil {
 		loc = time.Local
 	}
-	return newUsageLogsSheet(usageLogDetailedExportHeaders, usageLogExportRowsPerSheet, len(logs), func(i int) []interface{} {
+	return newUsageLogsSheet(usageLogDetailedExportHeaders, len(logs), func(i int) []interface{} {
 		return usageLogDetailedExportRow(logs[i], loc)
 	})
 }
 
-func newUsageLogsSheet(headers []interface{}, rowsPerSheet int, rows int, rowAt func(i int) []interface{}) (*excelize.File, error) {
+func newUsageLogsSheet(headers []interface{}, rows int, rowAt func(i int) []interface{}) (*excelize.File, error) {
 	file := excelize.NewFile()
-	sheetCount := 1
-	if rows > 0 {
-		sheetCount = (rows + rowsPerSheet - 1) / rowsPerSheet
+	const sheet = "usage"
+	if err := file.SetSheetName("Sheet1", sheet); err != nil {
+		file.Close()
+		return nil, err
 	}
-	for sheetIndex := 0; sheetIndex < sheetCount; sheetIndex++ {
-		name := "usage"
-		if sheetIndex > 0 {
-			name = fmt.Sprintf("usage_%d", sheetIndex+1)
+	writer, err := file.NewStreamWriter(sheet)
+	if err != nil {
+		file.Close()
+		return nil, err
+	}
+	if err = writer.SetRow("A1", headers); err != nil {
+		file.Close()
+		return nil, err
+	}
+	for i := 0; i < rows; i++ {
+		cell, cellErr := excelize.CoordinatesToCellName(1, i+2)
+		if cellErr != nil {
+			file.Close()
+			return nil, cellErr
 		}
-		var err error
-		if sheetIndex == 0 {
-			err = file.SetSheetName("Sheet1", name)
-		} else {
-			_, err = file.NewSheet(name)
-		}
-		if err != nil {
+		if err = writer.SetRow(cell, rowAt(i)); err != nil {
 			file.Close()
 			return nil, err
 		}
-		writer, writerErr := file.NewStreamWriter(name)
-		if writerErr != nil {
-			file.Close()
-			return nil, writerErr
-		}
-		if err = writer.SetRow("A1", headers); err != nil {
-			file.Close()
-			return nil, err
-		}
-		start := sheetIndex * rowsPerSheet
-		end := start + rowsPerSheet
-		if end > rows {
-			end = rows
-		}
-		for i := start; i < end; i++ {
-			cell, cellErr := excelize.CoordinatesToCellName(1, i-start+2)
-			if cellErr != nil {
-				file.Close()
-				return nil, cellErr
-			}
-			if err = writer.SetRow(cell, rowAt(i)); err != nil {
-				file.Close()
-				return nil, err
-			}
-		}
-		if err = writer.Flush(); err != nil {
-			file.Close()
-			return nil, err
-		}
+	}
+	if err = writer.Flush(); err != nil {
+		file.Close()
+		return nil, err
 	}
 	return file, nil
 }
