@@ -6,6 +6,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"sync/atomic"
 	"testing"
 
@@ -950,4 +951,226 @@ func TestTextHelperRetriesChatAfterRemovingEnableThinking(t *testing.T) {
 	assert.Equal(t, int32(2), atomic.LoadInt32(&requestCount))
 	assert.Equal(t, http.StatusOK, recorder.Code)
 	assert.Nil(t, req.EnableThinking)
+}
+
+func TestIsCallIDTooLongError(t *testing.T) {
+	longCallIDMessage := "Invalid 'input[7].call_id': string too long. Expected a string with maximum length 64, but got a string with length 88."
+	tests := []struct {
+		name       string
+		statusCode int
+		err        *types.NewAPIError
+		want       bool
+	}{
+		{
+			name:       "azure call_id length 88",
+			statusCode: http.StatusBadRequest,
+			err: types.WithOpenAIError(types.OpenAIError{
+				Message: longCallIDMessage,
+				Type:    "invalid_request_error",
+				Code:    "string_above_max_length",
+			}, http.StatusBadRequest),
+			want: true,
+		},
+		{
+			name:       "code only with call_id in message",
+			statusCode: http.StatusBadRequest,
+			err: types.NewOpenAIError(
+				fmt.Errorf("input[8].call_id"),
+				"string_above_max_length",
+				http.StatusBadRequest,
+			),
+			want: true,
+		},
+		{
+			name:       "another field is too long",
+			statusCode: http.StatusBadRequest,
+			err: types.WithOpenAIError(types.OpenAIError{
+				Message: "Invalid 'input[0].content': string too long. Expected a string with maximum length 64, but got a string with length 88.",
+				Type:    "invalid_request_error",
+				Code:    "string_above_max_length",
+			}, http.StatusBadRequest),
+			want: false,
+		},
+		{
+			name:       "call_id missing is not a length error",
+			statusCode: http.StatusBadRequest,
+			err: types.WithOpenAIError(types.OpenAIError{
+				Message: "Missing required parameter: 'call_id'.",
+				Type:    "invalid_request_error",
+			}, http.StatusBadRequest),
+			want: false,
+		},
+		{
+			name:       "non-400 status",
+			statusCode: http.StatusInternalServerError,
+			err: types.WithOpenAIError(types.OpenAIError{
+				Message: longCallIDMessage,
+				Code:    "string_above_max_length",
+			}, http.StatusInternalServerError),
+			want: false,
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			assert.Equal(t, tt.want, isCallIDTooLongError(tt.statusCode, tt.err))
+		})
+	}
+}
+
+func TestParseCallIDMaxLength(t *testing.T) {
+	assert.Equal(t, 64, parseCallIDMaxLength(types.WithOpenAIError(types.OpenAIError{
+		Message: "Invalid 'input[7].call_id': string too long. Expected a string with maximum length 64, but got a string with length 88.",
+	}, http.StatusBadRequest)))
+	assert.Equal(t, 32, parseCallIDMaxLength(types.WithOpenAIError(types.OpenAIError{
+		Message: "Invalid 'input[1].call_id': string too long. Expected a string with maximum length 32.",
+	}, http.StatusBadRequest)))
+	assert.Equal(t, defaultCallIDMaxLength, parseCallIDMaxLength(types.WithOpenAIError(types.OpenAIError{
+		Message: "Invalid 'input[7].call_id': string too long.",
+	}, http.StatusBadRequest)))
+}
+
+func TestShortenCallIDsInJSON(t *testing.T) {
+	longCallID := "call_" + strings.Repeat("a", 83)
+	otherLongCallID := "call_" + strings.Repeat("c", 83)
+	keptCallID := "call_" + strings.Repeat("b", 59)
+	require.Len(t, longCallID, 88)
+	require.Len(t, keptCallID, 64)
+
+	raw := []byte(fmt.Sprintf(`{
+		"model": "gpt-6.1-sol",
+		"input": [
+			{"type": "function_call", "id": "fc_1", "call_id": %q, "name": "shell", "arguments": "{}"},
+			{"type": "function_call_output", "call_id": %q, "output": "ok"},
+			{"type": "function_call", "id": %q, "call_id": %q, "name": "other", "arguments": "{}"},
+			{"type": "function_call", "id": "fc_kept", "call_id": %q, "name": "ok", "arguments": "{}"}
+		]
+	}`, longCallID, longCallID, otherLongCallID, otherLongCallID, keptCallID))
+
+	shortened, ok := shortenCallIDsInJSON(raw, 64)
+	require.True(t, ok)
+	wantShort := shortenCallID(longCallID, 64)
+	otherShort := shortenCallID(otherLongCallID, 64)
+	assert.LessOrEqual(t, len(wantShort), 64)
+	assert.NotEqual(t, wantShort, otherShort)
+	assert.Equal(t, wantShort, gjson.GetBytes(shortened, "input.0.call_id").String())
+	assert.Equal(t, wantShort, gjson.GetBytes(shortened, "input.1.call_id").String())
+	assert.Equal(t, otherShort, gjson.GetBytes(shortened, "input.2.call_id").String())
+	assert.Equal(t, keptCallID, gjson.GetBytes(shortened, "input.3.call_id").String())
+	assert.Equal(t, "fc_1", gjson.GetBytes(shortened, "input.0.id").String())
+	assert.Equal(t, otherLongCallID, gjson.GetBytes(shortened, "input.2.id").String())
+	assert.Equal(t, "shell", gjson.GetBytes(shortened, "input.0.name").String())
+	assert.Equal(t, "gpt-6.1-sol", gjson.GetBytes(shortened, "model").String())
+
+	_, shortenedAgain := shortenCallIDsInJSON(shortened, 64)
+	assert.False(t, shortenedAgain)
+
+	arrayShortened, arrayOK := shortenCallIDsInJSON([]byte(fmt.Sprintf(`[{"call_id":%q},{"call_id":%q}]`, longCallID, keptCallID)), 64)
+	require.True(t, arrayOK)
+	assert.Equal(t, wantShort, gjson.GetBytes(arrayShortened, "0.call_id").String())
+	assert.Equal(t, keptCallID, gjson.GetBytes(arrayShortened, "1.call_id").String())
+}
+
+func TestResponsesHelperRetriesAfterShorteningCallID(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	prevLogConsume := common.LogConsumeEnabled
+	common.LogConsumeEnabled = false
+	t.Cleanup(func() {
+		common.LogConsumeEnabled = prevLogConsume
+	})
+
+	longCallID := "call_" + strings.Repeat("a", 83)
+	keptCallID := "call_" + strings.Repeat("b", 59)
+	require.Len(t, longCallID, 88)
+	require.Len(t, keptCallID, 64)
+	input := json.RawMessage(fmt.Sprintf(`[
+		{"type":"function_call","id":"fc_1","call_id":%q,"name":"shell","arguments":"{}"},
+		{"type":"function_call_output","call_id":%q,"output":"ok"},
+		{"type":"function_call","id":"fc_kept","call_id":%q,"name":"ok","arguments":"{}"}
+	]`, longCallID, longCallID, keptCallID))
+
+	var requestCount int32
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		bodyBytes, err := io.ReadAll(r.Body)
+		require.NoError(t, err)
+
+		attempt := atomic.AddInt32(&requestCount, 1)
+		if attempt == 1 {
+			require.Equal(t, longCallID, gjson.GetBytes(bodyBytes, "input.0.call_id").String())
+			require.Equal(t, longCallID, gjson.GetBytes(bodyBytes, "input.1.call_id").String())
+			w.Header().Set("Content-Type", "application/json")
+			w.WriteHeader(http.StatusBadRequest)
+			_, _ = w.Write([]byte(`{"error":{"message":"Invalid 'input[7].call_id': string too long. Expected a string with maximum length 64, but got a string with length 88.","type":"invalid_request_error","code":"string_above_max_length"}}`))
+			return
+		}
+		require.Equal(t, int32(2), attempt)
+		shortID := shortenCallID(longCallID, 64)
+		assert.Equal(t, shortID, gjson.GetBytes(bodyBytes, "input.0.call_id").String())
+		assert.Equal(t, shortID, gjson.GetBytes(bodyBytes, "input.1.call_id").String())
+		assert.Equal(t, keptCallID, gjson.GetBytes(bodyBytes, "input.2.call_id").String())
+		assert.Equal(t, "fc_1", gjson.GetBytes(bodyBytes, "input.0.id").String())
+		assert.LessOrEqual(t, len(shortID), 64)
+
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(http.StatusOK)
+		_, _ = w.Write([]byte(`{
+			"id": "resp_ok",
+			"object": "response",
+			"status": "completed",
+			"model": "gpt-6.1-sol",
+			"output": [
+				{
+					"type": "message",
+					"id": "msg_1",
+					"status": "completed",
+					"role": "assistant",
+					"content": [{"type": "output_text", "text": ""}]
+				}
+			],
+			"usage": {"input_tokens": 0, "output_tokens": 0, "total_tokens": 0}
+		}`))
+	}))
+	defer upstream.Close()
+
+	recorder := httptest.NewRecorder()
+	c, _ := gin.CreateTestContext(recorder)
+	c.Request = httptest.NewRequest(http.MethodPost, "/v1/responses", nil)
+	c.Request.Header.Set("Content-Type", "application/json")
+	common.SetContextKey(c, constant.ContextKeyChannelType, constant.ChannelTypeOpenAI)
+	common.SetContextKey(c, constant.ContextKeyChannelBaseUrl, upstream.URL)
+	common.SetContextKey(c, constant.ContextKeyOriginalModel, "gpt-6.1-sol")
+
+	req := &dto.OpenAIResponsesRequest{
+		Model: "gpt-6.1-sol",
+		Input: input,
+	}
+	info := &relaycommon.RelayInfo{
+		RelayMode:       relayconstant.RelayModeResponses,
+		RelayFormat:     types.RelayFormatOpenAIResponses,
+		OriginModelName: "gpt-6.1-sol",
+		RequestURLPath:  "/v1/responses",
+		Request:         req,
+		ChannelMeta: &relaycommon.ChannelMeta{
+			ChannelType:       constant.ChannelTypeOpenAI,
+			ChannelId:         32,
+			ChannelBaseUrl:    upstream.URL,
+			UpstreamModelName: "gpt-6.1-sol",
+			ApiType:           constant.APITypeOpenAI,
+		},
+		ResponsesUsageInfo: &relaycommon.ResponsesUsageInfo{
+			BuiltInTools: map[string]*relaycommon.BuildInToolInfo{},
+		},
+	}
+	info.PriceData.UsePrice = true
+
+	apiErr := ResponsesHelper(c, info)
+	require.Nil(t, apiErr)
+	assert.Equal(t, int32(2), atomic.LoadInt32(&requestCount))
+	assert.Equal(t, http.StatusOK, recorder.Code)
+	assert.Equal(t, "resp_ok", gjson.GetBytes(recorder.Body.Bytes(), "id").String())
+
+	shortID := shortenCallID(longCallID, 64)
+	assert.Equal(t, shortID, gjson.GetBytes(req.Input, "0.call_id").String())
+	assert.Equal(t, shortID, gjson.GetBytes(req.Input, "1.call_id").String())
+	assert.Equal(t, keptCallID, gjson.GetBytes(req.Input, "2.call_id").String())
 }

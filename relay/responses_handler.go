@@ -1,12 +1,15 @@
 package relay
 
 import (
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"io"
 	"net/http"
 	"strconv"
 	"strings"
+	"unicode/utf8"
 
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/logger"
@@ -173,6 +176,13 @@ func ResponsesHelper(c *gin.Context, info *relaycommon.RelayInfo) (newAPIError *
 						if stripped {
 							stripEnableThinkingFromRelayRequest(info.Request)
 							retryReason = "rejected enable_thinking, retrying after removing enable_thinking"
+						}
+					case isCallIDTooLongError(httpResp.StatusCode, newAPIError):
+						limit := parseCallIDMaxLength(newAPIError)
+						strippedBody, stripped = shortenCallIDsInJSON(rawBody, limit)
+						if stripped {
+							shortenCallIDsInRelayRequest(info.Request, limit)
+							retryReason = fmt.Sprintf("rejected call_id longer than %d, retrying after shortening call_id", limit)
 						}
 					}
 					if !stripped {
@@ -823,6 +833,132 @@ func retryWithoutEnableThinking(c *gin.Context, info *relaycommon.RelayInfo, sto
 		return next, nil, true
 	}
 	return next, service.RelayErrorHandler(c.Request.Context(), next, false), true
+}
+
+const defaultCallIDMaxLength = 64
+
+func isCallIDTooLongError(statusCode int, err *types.NewAPIError) bool {
+	if statusCode != http.StatusBadRequest || err == nil {
+		return false
+	}
+	msg := strings.ToLower(err.Error())
+	if !strings.Contains(msg, "call_id") {
+		return false
+	}
+	if strings.EqualFold(strings.TrimSpace(string(err.GetErrorCode())), "string_above_max_length") {
+		return true
+	}
+	return strings.Contains(msg, "too long") || strings.Contains(msg, "maximum length")
+}
+
+func parseCallIDMaxLength(err *types.NewAPIError) int {
+	if err == nil {
+		return defaultCallIDMaxLength
+	}
+	msg := strings.ToLower(err.Error())
+	const marker = "maximum length "
+	idx := strings.Index(msg, marker)
+	if idx < 0 {
+		return defaultCallIDMaxLength
+	}
+	rest := strings.TrimSpace(msg[idx+len(marker):])
+	end := 0
+	for end < len(rest) && rest[end] >= '0' && rest[end] <= '9' {
+		end++
+	}
+	if end == 0 {
+		return defaultCallIDMaxLength
+	}
+	limit, convErr := strconv.Atoi(rest[:end])
+	if convErr != nil || limit <= 0 {
+		return defaultCallIDMaxLength
+	}
+	return limit
+}
+
+func shortenCallID(id string, limit int) string {
+	if limit <= 0 {
+		limit = defaultCallIDMaxLength
+	}
+	sum := sha256.Sum256([]byte(id))
+	encoded := hex.EncodeToString(sum[:])
+	const prefix = "call_"
+	if limit <= len(prefix) {
+		return encoded[:limit]
+	}
+	keep := limit - len(prefix)
+	if keep > len(encoded) {
+		keep = len(encoded)
+	}
+	return prefix + encoded[:keep]
+}
+
+func shortenCallIDsInRelayRequest(request any, limit int) {
+	switch req := request.(type) {
+	case *dto.OpenAIResponsesRequest:
+		if cleaned, ok := shortenCallIDsInJSON(req.Input, limit); ok {
+			req.Input = cleaned
+		}
+	case *dto.OpenAIResponsesCompactionRequest:
+		if cleaned, ok := shortenCallIDsInJSON(req.Input, limit); ok {
+			req.Input = cleaned
+		}
+	}
+}
+
+func shortenCallIDsInJSON(body []byte, limit int) ([]byte, bool) {
+	if len(body) == 0 || limit <= 0 {
+		return nil, false
+	}
+	root := gjson.ParseBytes(body)
+	if !root.Exists() {
+		return nil, false
+	}
+
+	type callIDReplacement struct {
+		path string
+		id   string
+	}
+	var replacements []callIDReplacement
+	shortByOriginal := make(map[string]string)
+	var walk func(value gjson.Result, path string)
+	walk = func(value gjson.Result, path string) {
+		if value.IsArray() || value.IsObject() {
+			value.ForEach(func(key, child gjson.Result) bool {
+				next := key.String()
+				if path != "" {
+					next = path + "." + next
+				}
+				if key.String() == "call_id" && child.Type == gjson.String {
+					original := child.String()
+					if utf8.RuneCountInString(original) > limit {
+						shortID, ok := shortByOriginal[original]
+						if !ok {
+							shortID = shortenCallID(original, limit)
+							shortByOriginal[original] = shortID
+						}
+						replacements = append(replacements, callIDReplacement{path: next, id: shortID})
+					}
+				}
+				walk(child, next)
+				return true
+			})
+		}
+	}
+	walk(root, "")
+	if len(replacements) == 0 {
+		return nil, false
+	}
+
+	updated := body
+	for _, replacement := range replacements {
+		next, err := sjson.SetBytes(updated, replacement.path, replacement.id)
+		if err != nil {
+			return nil, false
+		}
+		updated = next
+	}
+	return updated, true
 }
 
 func exceedsMaxLengthLimit(value any, limit int) bool {
