@@ -124,3 +124,32 @@ func TestGetLogsForExportDetailedColumns(t *testing.T) {
 	require.Empty(t, hidden[0].Content)
 	require.Empty(t, hidden[0].Username)
 }
+
+func TestUsageLogExportMaxRows(t *testing.T) {
+	simple := LogListFilter{ForAdmin: true}
+	detailed := LogListFilter{ForAdmin: true, Detailed: true}
+	nonAdminDetailed := LogListFilter{Detailed: true}
+
+	require.Equal(t, 5000000, usageLogExportMaxRows(simple, 0))
+	require.Equal(t, 1000000, usageLogExportMaxRows(detailed, 0))
+	require.Equal(t, 5000000, usageLogExportMaxRows(nonAdminDetailed, 0))
+	require.Equal(t, 10, usageLogExportMaxRows(detailed, 10))
+}
+
+func TestGetLogsForExportRejectsOverLimit(t *testing.T) {
+	openLogExportTestDB(t)
+	base := int64(1_700_000_000)
+	seed := []Log{
+		{UserId: 1, Type: LogTypeConsume, ModelName: "gpt-4", CreatedAt: base},
+		{UserId: 1, Type: LogTypeConsume, ModelName: "gpt-4", CreatedAt: base + 1},
+	}
+	require.NoError(t, LOG_DB.Create(&seed).Error)
+
+	filter := LogListFilter{ForAdmin: true, StartTimestamp: base, EndTimestamp: base + 10}
+	_, _, err := GetLogsForExport(context.Background(), filter, 1)
+	require.EqualError(t, err, "记录数超过导出上限 1 条，请缩小筛选范围")
+
+	filter.Detailed = true
+	_, _, err = GetLogsForExport(context.Background(), filter, 1)
+	require.EqualError(t, err, "记录数超过导出上限 1 条，请缩小筛选范围")
+}

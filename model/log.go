@@ -569,7 +569,24 @@ func fillLogChannelNames(logs []*Log) error {
 	return nil
 }
 
-const adminUserLogExportMaxRows = 5000000
+const (
+	// adminUserLogExportMaxRows is the simple (slim) usage-log export cap.
+	adminUserLogExportMaxRows = 5000000
+	// adminUserLogDetailedExportMaxRows is the complex (detailed) usage-log export cap.
+	adminUserLogDetailedExportMaxRows = 1000000
+)
+
+// usageLogExportMaxRows resolves the export cap. An explicit maxRows wins.
+// Otherwise a complex admin export stays at 1,000,000 rows, and a simple export uses 5,000,000.
+func usageLogExportMaxRows(f LogListFilter, maxRows int) int {
+	if maxRows > 0 {
+		return maxRows
+	}
+	if f.ForAdmin && f.Detailed {
+		return adminUserLogDetailedExportMaxRows
+	}
+	return adminUserLogExportMaxRows
+}
 
 // usageLogExportColumns are the only log fields needed to build the slim Excel export.
 const usageLogExportColumns = "logs.created_at, logs.model_name, logs.token_name, logs.prompt_tokens, logs.completion_tokens, logs.quota, logs.other"
@@ -644,10 +661,9 @@ func applyLogListFilters(tx *gorm.DB, f LogListFilter) (*gorm.DB, error) {
 }
 
 // GetLogsForExport returns logs matching filters up to maxRows (ordered by id desc).
+// maxRows <= 0 selects the simple-log cap, or the complex-log cap for an admin detailed export.
 func GetLogsForExport(ctx context.Context, f LogListFilter, maxRows int) (logs []*Log, total int64, err error) {
-	if maxRows <= 0 {
-		maxRows = adminUserLogExportMaxRows
-	}
+	maxRows = usageLogExportMaxRows(f, maxRows)
 	tx := LOG_DB.Model(&Log{})
 	tx, err = applyLogListFilters(tx, f)
 	if err != nil {
