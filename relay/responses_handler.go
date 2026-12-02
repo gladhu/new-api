@@ -168,6 +168,12 @@ func ResponsesHelper(c *gin.Context, info *relaycommon.RelayInfo) (newAPIError *
 							stripToolMaxLengthFromRelayRequest(info.Request, limit)
 							retryReason = fmt.Sprintf("rejected maxLength > %d in tool parameters, retrying after stripping oversized maxLength", limit)
 						}
+					case isUnknownEnableThinkingError(httpResp.StatusCode, newAPIError):
+						strippedBody, stripped = stripEnableThinkingFromBody(rawBody)
+						if stripped {
+							stripEnableThinkingFromRelayRequest(info.Request)
+							retryReason = "rejected enable_thinking, retrying after removing enable_thinking"
+						}
 					}
 					if !stripped {
 						break
@@ -741,6 +747,82 @@ func stripSchemaMaxLengthExceeding(node any, limit int) bool {
 		}
 	}
 	return changed
+}
+
+func isUnknownEnableThinkingError(statusCode int, err *types.NewAPIError) bool {
+	if statusCode != http.StatusBadRequest || err == nil {
+		return false
+	}
+	msg := strings.ToLower(err.Error())
+	if !strings.Contains(msg, "enable_thinking") {
+		return false
+	}
+	if strings.Contains(msg, "unknown parameter") ||
+		strings.Contains(msg, "unrecognized") ||
+		strings.Contains(msg, "unsupported") ||
+		strings.Contains(msg, "not supported") ||
+		strings.Contains(msg, "not permitted") ||
+		strings.Contains(msg, "not allowed") ||
+		strings.Contains(msg, "extra inputs") {
+		return true
+	}
+	return strings.EqualFold(strings.TrimSpace(string(err.GetErrorCode())), "unknown_parameter")
+}
+
+func stripEnableThinkingFromRelayRequest(request any) {
+	switch req := request.(type) {
+	case *dto.OpenAIResponsesRequest:
+		req.EnableThinking = nil
+	case *dto.GeneralOpenAIRequest:
+		req.EnableThinking = nil
+	}
+}
+
+func stripEnableThinkingFromBody(body []byte) ([]byte, bool) {
+	if len(body) == 0 || !gjson.GetBytes(body, "enable_thinking").Exists() {
+		return nil, false
+	}
+	updated, err := sjson.DeleteBytes(body, "enable_thinking")
+	if err != nil || gjson.GetBytes(updated, "enable_thinking").Exists() {
+		return nil, false
+	}
+	return updated, true
+}
+
+// retryWithoutEnableThinking resends the current channel once after removing
+// enable_thinking. Chat completions do not go through ResponsesHelper, so both
+// the direct chat path and the chat-to-responses path call this.
+func retryWithoutEnableThinking(c *gin.Context, info *relaycommon.RelayInfo, storage common.BodyStorage, httpResp *http.Response, apiErr *types.NewAPIError, doRequest func(io.Reader) (any, error)) (*http.Response, *types.NewAPIError, bool) {
+	if storage == nil || httpResp == nil || doRequest == nil || !isUnknownEnableThinkingError(httpResp.StatusCode, apiErr) {
+		return httpResp, apiErr, false
+	}
+	rawBody, err := storage.Bytes()
+	if err != nil {
+		return httpResp, apiErr, false
+	}
+	strippedBody, stripped := stripEnableThinkingFromBody(rawBody)
+	if !stripped {
+		return httpResp, apiErr, false
+	}
+	stripEnableThinkingFromRelayRequest(info.Request)
+	logger.LogInfo(c, fmt.Sprintf("channel #%d rejected enable_thinking, retrying after removing enable_thinking", info.ChannelId))
+	retryBody, retryCloser, bodyErr := relaycommon.NewOutboundJSONBody(strippedBody)
+	if bodyErr != nil {
+		return httpResp, apiErr, false
+	}
+	defer retryCloser.Close()
+	retryResp, retryErr := doRequest(retryBody)
+	if retryErr != nil {
+		return httpResp, types.NewOpenAIError(retryErr, types.ErrorCodeDoRequestFailed, http.StatusInternalServerError), true
+	}
+	next, ok := retryResp.(*http.Response)
+	if !ok || next == nil {
+		return httpResp, apiErr, false
+	}
+	if next.StatusCode == http.StatusOK {
+		return next, nil, true
+	}
+	return next, service.RelayErrorHandler(c.Request.Context(), next, false), true
 }
 
 func exceedsMaxLengthLimit(value any, limit int) bool {

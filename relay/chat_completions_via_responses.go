@@ -133,6 +133,10 @@ func chatCompletionsViaResponses(c *gin.Context, info *relaycommon.RelayInfo, ad
 		return nil, types.NewError(err, types.ErrorCodeConvertRequestFailed, types.ErrOptionWithSkipRetry())
 	}
 	defer closer.Close()
+	var outboundStorage common.BodyStorage
+	if bs, ok := closer.(common.BodyStorage); ok {
+		outboundStorage = bs
+	}
 	jsonData = nil
 	var requestBody io.Reader = body
 
@@ -149,13 +153,22 @@ func chatCompletionsViaResponses(c *gin.Context, info *relaycommon.RelayInfo, ad
 
 	httpResp = resp.(*http.Response)
 	clientStream := info.IsStream
-	upstreamStream := isResponsesEventStreamContentType(httpResp.Header.Get("Content-Type"))
-	info.IsStream = clientStream || upstreamStream
 	if httpResp.StatusCode != http.StatusOK {
 		newApiErr := service.RelayErrorHandler(c.Request.Context(), httpResp, false)
-		service.ResetStatusCode(newApiErr, statusCodeMappingStr)
-		return nil, newApiErr
+		if nextResp, nextErr, retried := retryWithoutEnableThinking(c, info, outboundStorage, httpResp, newApiErr, func(body io.Reader) (any, error) {
+			return adaptor.DoRequest(c, info, body)
+		}); retried {
+			httpResp = nextResp
+			newApiErr = nextErr
+			request.EnableThinking = nil
+		}
+		if newApiErr != nil {
+			service.ResetStatusCode(newApiErr, statusCodeMappingStr)
+			return nil, newApiErr
+		}
 	}
+	upstreamStream := isResponsesEventStreamContentType(httpResp.Header.Get("Content-Type"))
+	info.IsStream = clientStream || upstreamStream
 
 	if upstreamStream && clientStream {
 		usage, newApiErr := openaichannel.OaiResponsesToChatStreamHandler(c, info, httpResp)
