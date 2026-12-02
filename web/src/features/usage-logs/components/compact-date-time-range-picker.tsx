@@ -114,11 +114,14 @@ export function CompactDateTimeRangePicker({
       },
       month: {
         start: now.startOf('month').toDate(),
-        end: now.endOf('month').toDate(),
+        // Next month 00:00. endOf('month') is 23:59:59.999, and this input
+        // only keeps minutes, so confirming it becomes 23:59:00 and drops
+        // the rest of that minute.
+        end: now.startOf('month').add(1, 'month').toDate(),
       },
       lastMonth: {
         start: lastMonth.startOf('month').toDate(),
-        end: lastMonth.endOf('month').toDate(),
+        end: lastMonth.add(1, 'month').toDate(),
       },
     }
     const range = presets[kind]

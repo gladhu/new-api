@@ -17,9 +17,28 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 For commercial licensing, please contact support@quantumnous.com
 */
 import { fireEvent, render, screen } from '@testing-library/react'
+import { useState } from 'react'
 import { afterEach, describe, expect, test, vi } from 'vitest'
 
 import { CompactDateTimeRangePicker } from '../compact-date-time-range-picker'
+
+function ControlledPicker({
+  onChange,
+}: {
+  onChange: (range: { start?: Date; end?: Date }) => void
+}) {
+  const [range, setRange] = useState<{ start?: Date; end?: Date }>({})
+  return (
+    <CompactDateTimeRangePicker
+      start={range.start}
+      end={range.end}
+      onChange={(next) => {
+        setRange(next)
+        onChange(next)
+      }}
+    />
+  )
+}
 
 describe('compact date time range picker', () => {
   afterEach(() => {
@@ -39,7 +58,7 @@ describe('compact date time range picker', () => {
     expect(onChange).toHaveBeenCalledTimes(1)
     expect(onChange).toHaveBeenCalledWith({
       start: new Date(2026, 1, 1, 0, 0, 0, 0),
-      end: new Date(2026, 1, 28, 23, 59, 59, 999),
+      end: new Date(2026, 2, 1, 0, 0, 0, 0),
     })
   })
 
@@ -56,7 +75,45 @@ describe('compact date time range picker', () => {
     expect(onChange).toHaveBeenCalledTimes(1)
     expect(onChange).toHaveBeenCalledWith({
       start: new Date(2025, 11, 1, 0, 0, 0, 0),
-      end: new Date(2025, 11, 31, 23, 59, 59, 999),
+      end: new Date(2026, 0, 1, 0, 0, 0, 0),
+    })
+  })
+
+  test('ends this month at 00:00 on the first day of next year when the month is December', () => {
+    vi.useFakeTimers()
+    vi.setSystemTime(new Date(2026, 11, 15, 8, 0, 0))
+
+    const onChange = vi.fn()
+    render(<CompactDateTimeRangePicker onChange={onChange} />)
+
+    fireEvent.click(screen.getByRole('button', { name: 'Date Range' }))
+    fireEvent.click(screen.getByRole('button', { name: 'This month' }))
+
+    expect(onChange).toHaveBeenCalledWith({
+      start: new Date(2026, 11, 1, 0, 0, 0, 0),
+      end: new Date(2027, 0, 1, 0, 0, 0, 0),
+    })
+  })
+
+  test('keeps next-month 00:00 after confirming the minute-precision input', () => {
+    vi.useFakeTimers()
+    vi.setSystemTime(new Date(2026, 2, 31, 15, 30, 0))
+
+    const onChange = vi.fn()
+    render(<ControlledPicker onChange={onChange} />)
+
+    fireEvent.click(screen.getByRole('button', { name: 'Date Range' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Last month' }))
+    fireEvent.click(
+      screen.getByRole('button', {
+        name: '2026-02-01 00:00 ~ 2026-03-01 00:00',
+      })
+    )
+    fireEvent.click(screen.getByRole('button', { name: 'Confirm' }))
+
+    expect(onChange).toHaveBeenLastCalledWith({
+      start: new Date(2026, 1, 1, 0, 0, 0, 0),
+      end: new Date(2026, 2, 1, 0, 0, 0, 0),
     })
   })
 })
