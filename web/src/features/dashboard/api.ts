@@ -19,6 +19,8 @@ For commercial licensing, please contact support@quantumnous.com
 import { api } from '@/lib/api'
 
 import type {
+  CacheHitModelRank,
+  CacheHitRateData,
   CumulativeQuotaData,
   FlowQuotaDataItem,
   QuotaDataItem,
@@ -84,6 +86,51 @@ export async function getCumulativeQuota(params: {
   return {
     models: res.data.data.models ?? [],
     points: res.data.data.points ?? [],
+  }
+}
+
+export async function getCacheHitModels(params: {
+  start_timestamp: number
+  end_timestamp: number
+  username?: string
+}) {
+  const res = await api.get<{
+    success: boolean
+    message?: string
+    data?: { models?: CacheHitModelRank[] }
+  }>('/api/data/cache-hit/models', { params })
+  if (!res.data.success || !res.data.data) {
+    throw new Error(res.data.message || 'Failed to load cache hit rate')
+  }
+  return res.data.data.models ?? []
+}
+
+export async function getCacheHitRate(params: {
+  start_timestamp: number
+  end_timestamp: number
+  model_name: string
+  username?: string
+  by_channel?: boolean
+}) {
+  const res = await api.get<{
+    success: boolean
+    message?: string
+    data?: CacheHitRateData
+  }>('/api/data/cache-hit', {
+    params: {
+      start_timestamp: params.start_timestamp,
+      end_timestamp: params.end_timestamp,
+      model_name: params.model_name,
+      ...(params.username ? { username: params.username } : {}),
+      ...(params.by_channel ? { by_channel: 1 } : {}),
+    },
+  })
+  if (!res.data.success || !res.data.data) {
+    throw new Error(res.data.message || 'Failed to load cache hit rate')
+  }
+  return {
+    points: res.data.data.points ?? [],
+    channels: res.data.data.channels ?? [],
   }
 }
 

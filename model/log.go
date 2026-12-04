@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"math"
 	"strings"
 	"sync"
 	"time"
@@ -389,6 +390,12 @@ func RecordConsumeLog(c *gin.Context, userId int, params RecordConsumeLogParams)
 		logger.LogError(c, "failed to record log: "+err.Error())
 	}
 	if common.DataExportEnabled {
+		// 命中率分母用本条请求的 prompt_tokens，分子用 other.cache_tokens。
+		// 与用量报表 cached_read_tokens / prompt_tokens 相同，不使用 infact_prompt_tokens。
+		cachePrompt := params.PromptTokens
+		if cachePrompt < 0 {
+			cachePrompt = 0
+		}
 		LogQuotaData(QuotaDataLogParams{
 			UserID:    userId,
 			Username:  username,
@@ -403,8 +410,45 @@ func RecordConsumeLog(c *gin.Context, userId int, params RecordConsumeLogParams)
 			TokenID:          params.TokenId,
 			ChannelID:        params.ChannelId,
 			NodeName:         common.NodeName,
+
+			CacheReadTokens:   cacheReadTokensFromOther(params.Other),
+			CachePromptTokens: cachePrompt,
 		})
 	}
+}
+
+// cacheReadTokensFromOther reads the cache-read count stored as other.cache_tokens.
+// Missing or negative values contribute nothing. Non-integer JSON numbers truncate toward zero.
+func cacheReadTokensFromOther(other map[string]interface{}) int {
+	if other == nil {
+		return 0
+	}
+	var value int
+	switch n := other["cache_tokens"].(type) {
+	case int:
+		value = n
+	case int32:
+		value = int(n)
+	case int64:
+		if n > int64(math.MaxInt) {
+			return math.MaxInt
+		}
+		value = int(n)
+	case float64:
+		if n != n || n <= 0 {
+			return 0
+		}
+		if n > float64(math.MaxInt) {
+			return math.MaxInt
+		}
+		value = int(n)
+	default:
+		return 0
+	}
+	if value < 0 {
+		return 0
+	}
+	return value
 }
 
 type RecordTaskBillingLogParams struct {

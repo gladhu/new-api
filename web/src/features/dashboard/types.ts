@@ -47,6 +47,29 @@ export interface CumulativeQuotaData {
   points: HourlyQuotaPoint[]
 }
 
+export interface CacheHitModelRank {
+  model_name: string
+  prompt_tokens: number
+}
+
+export interface CacheHitPoint {
+  created_at: number
+  cache_read_tokens: number
+  prompt_tokens: number
+}
+
+export interface CacheHitChannel {
+  channel_id: number
+  channel_name: string
+  prompt_tokens: number
+  points: CacheHitPoint[]
+}
+
+export interface CacheHitRateData {
+  points: CacheHitPoint[]
+  channels?: CacheHitChannel[]
+}
+
 export interface FlowQuotaDataItem {
   user_id?: number
   username?: string

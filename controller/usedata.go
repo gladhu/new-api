@@ -160,3 +160,55 @@ func respondCumulativeQuota(c *gin.Context, userID int, username string) {
 func GetCumulativeQuota(c *gin.Context) {
 	respondCumulativeQuota(c, 0, strings.TrimSpace(c.Query("username")))
 }
+
+const maxCacheHitSpanSeconds int64 = 48 * 60 * 60
+
+func parseCacheHitRange(c *gin.Context) (int64, int64, bool) {
+	startTimestamp, endTimestamp, ok := parseFlowQuotaTimeRange(c)
+	if !ok {
+		return 0, 0, false
+	}
+	if endTimestamp-startTimestamp > maxCacheHitSpanSeconds {
+		common.ApiErrorMsg(c, "时间跨度不能超过 2 天")
+		return 0, 0, false
+	}
+	return startTimestamp, endTimestamp, true
+}
+
+func GetCacheHitModels(c *gin.Context) {
+	startTimestamp, endTimestamp, ok := parseCacheHitRange(c)
+	if !ok {
+		return
+	}
+	models, err := model.GetCacheHitModels(startTimestamp, endTimestamp, strings.TrimSpace(c.Query("username")), 5)
+	if err != nil {
+		common.ApiError(c, err)
+		return
+	}
+	common.ApiSuccess(c, gin.H{"models": models})
+}
+
+func GetCacheHitRate(c *gin.Context) {
+	startTimestamp, endTimestamp, ok := parseCacheHitRange(c)
+	if !ok {
+		return
+	}
+	modelName := strings.TrimSpace(c.Query("model_name"))
+	if modelName == "" {
+		common.ApiErrorMsg(c, "invalid model_name")
+		return
+	}
+	byChannel := c.Query("by_channel") == "1"
+	data, err := model.GetCacheHitRate(
+		startTimestamp,
+		endTimestamp,
+		strings.TrimSpace(c.Query("username")),
+		modelName,
+		byChannel,
+	)
+	if err != nil {
+		common.ApiError(c, err)
+		return
+	}
+	common.ApiSuccess(c, data)
+}

@@ -78,6 +78,12 @@ const LazyHourlyComparisonChart = lazy(() =>
   }))
 )
 
+const LazyCacheHitRateChart = lazy(() =>
+  import('./components/models/cache-hit-rate-chart').then((m) => ({
+    default: m.CacheHitRateChart,
+  }))
+)
+
 const LazyConsumptionDistributionChart = lazy(() =>
   import('./components/models/consumption-distribution-chart').then((m) => ({
     default: m.ConsumptionDistributionChart,
@@ -379,6 +385,11 @@ export function Dashboard() {
                         kind='unitCost'
                         username={modelFilters.username}
                       />
+                    </Suspense>
+                  </FadeIn>
+                  <FadeIn delay={0.05}>
+                    <Suspense fallback={<ModelChartsFallback />}>
+                      <LazyCacheHitRateChart username={modelFilters.username} />
                     </Suspense>
                   </FadeIn>
                 </>

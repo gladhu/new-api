@@ -26,6 +26,11 @@ type QuotaData struct {
 	// PromptTokens/CompletionTokens 只记录新增列之后的数据；TokenUsed 仍是两者之和，历史行只有 TokenUsed。
 	PromptTokens     int `json:"prompt_tokens" gorm:"default:0"`
 	CompletionTokens int `json:"completion_tokens" gorm:"default:0"`
+	// CacheReadTokens 是 other.cache_tokens（缓存读取）。
+	// CachePromptTokens 是同一批请求记入日志的 prompt_tokens。
+	// 命中率 = 两者分别求和后再相除。上线前的行这两列都是 0，不能拿 PromptTokens 当分母，否则会显示成 0%。
+	CacheReadTokens   int `json:"cache_read_tokens" gorm:"default:0"`
+	CachePromptTokens int `json:"cache_prompt_tokens" gorm:"default:0"`
 }
 
 type QuotaDataLogParams struct {
@@ -42,6 +47,9 @@ type QuotaDataLogParams struct {
 
 	PromptTokens     int
 	CompletionTokens int
+
+	CacheReadTokens   int
+	CachePromptTokens int
 }
 
 func UpdateQuotaData() {
@@ -73,6 +81,8 @@ func logQuotaDataCache(quotaData *QuotaData) {
 	tokenUsed := quotaData.TokenUsed
 	promptTokens := quotaData.PromptTokens
 	completionTokens := quotaData.CompletionTokens
+	cacheReadTokens := quotaData.CacheReadTokens
+	cachePromptTokens := quotaData.CachePromptTokens
 	cachedQuotaData, ok := CacheQuotaData[key]
 	if ok {
 		cachedQuotaData.Count += count
@@ -80,6 +90,8 @@ func logQuotaDataCache(quotaData *QuotaData) {
 		cachedQuotaData.TokenUsed += tokenUsed
 		cachedQuotaData.PromptTokens += promptTokens
 		cachedQuotaData.CompletionTokens += completionTokens
+		cachedQuotaData.CacheReadTokens += cacheReadTokens
+		cachedQuotaData.CachePromptTokens += cachePromptTokens
 		quotaData = cachedQuotaData
 	}
 	CacheQuotaData[key] = quotaData
@@ -103,6 +115,9 @@ func LogQuotaData(params QuotaDataLogParams) {
 
 		PromptTokens:     params.PromptTokens,
 		CompletionTokens: params.CompletionTokens,
+
+		CacheReadTokens:   params.CacheReadTokens,
+		CachePromptTokens: params.CachePromptTokens,
 	}
 
 	CacheQuotaDataLock.Lock()
@@ -142,11 +157,13 @@ func increaseQuotaData(quotaData *QuotaData) {
 		Where("user_id = ? and username = ? and model_name = ? and created_at = ? and use_group = ? and token_id = ? and channel_id = ? and node_name = ?",
 			quotaData.UserID, quotaData.Username, quotaData.ModelName, quotaData.CreatedAt, quotaData.UseGroup, quotaData.TokenID, quotaData.ChannelID, quotaData.NodeName).
 		Updates(map[string]interface{}{
-			"count":             gorm.Expr("count + ?", quotaData.Count),
-			"quota":             gorm.Expr("quota + ?", quotaData.Quota),
-			"token_used":        gorm.Expr("token_used + ?", quotaData.TokenUsed),
-			"prompt_tokens":     gorm.Expr("prompt_tokens + ?", quotaData.PromptTokens),
-			"completion_tokens": gorm.Expr("completion_tokens + ?", quotaData.CompletionTokens),
+			"count":               gorm.Expr("count + ?", quotaData.Count),
+			"quota":               gorm.Expr("quota + ?", quotaData.Quota),
+			"token_used":          gorm.Expr("token_used + ?", quotaData.TokenUsed),
+			"prompt_tokens":       gorm.Expr("prompt_tokens + ?", quotaData.PromptTokens),
+			"completion_tokens":   gorm.Expr("completion_tokens + ?", quotaData.CompletionTokens),
+			"cache_read_tokens":   gorm.Expr("cache_read_tokens + ?", quotaData.CacheReadTokens),
+			"cache_prompt_tokens": gorm.Expr("cache_prompt_tokens + ?", quotaData.CachePromptTokens),
 		}).Error
 	if err != nil {
 		common.SysLog(fmt.Sprintf("increaseQuotaData error: %s", err))
