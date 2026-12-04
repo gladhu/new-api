@@ -10,6 +10,7 @@ import (
 
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/model"
+	channelspeed "github.com/QuantumNous/new-api/pkg/channel_speed"
 	relaycommon "github.com/QuantumNous/new-api/relay/common"
 	"github.com/QuantumNous/new-api/setting/perf_metrics_setting"
 )
@@ -36,12 +37,25 @@ func RecordRelaySample(info *relaycommon.RelayInfo, success bool, outputTokens i
 	}
 	latencyMs := now.Sub(info.StartTime).Milliseconds()
 	generationMs := latencyMs
+	streamGenerationMs := int64(0)
 	if hasTtft {
 		generationMs = now.Sub(info.FirstResponseTime).Milliseconds()
+		streamGenerationMs = generationMs
+		if streamGenerationMs < 0 {
+			streamGenerationMs = 0
+		}
 	}
 	if generationMs <= 0 {
 		generationMs = latencyMs
 	}
+	channelspeed.Record(channelspeed.Sample{
+		Model:        info.OriginModelName,
+		ChannelID:    info.ChannelId,
+		HasTtft:      hasTtft,
+		TtftMs:       ttftMs,
+		OutputTokens: outputTokens,
+		GenerationMs: streamGenerationMs,
+	})
 	Record(Sample{
 		Model:        info.OriginModelName,
 		Group:        info.UsingGroup,

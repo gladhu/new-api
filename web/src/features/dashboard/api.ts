@@ -21,6 +21,8 @@ import { api } from '@/lib/api'
 import type {
   CacheHitModelRank,
   CacheHitRateData,
+  ChannelSpeedData,
+  ChannelSpeedModelRank,
   CumulativeQuotaData,
   FlowQuotaDataItem,
   QuotaDataItem,
@@ -131,6 +133,49 @@ export async function getCacheHitRate(params: {
   return {
     points: res.data.data.points ?? [],
     channels: res.data.data.channels ?? [],
+  }
+}
+
+export async function getChannelSpeedModels(params: {
+  start_timestamp: number
+  end_timestamp: number
+}) {
+  const res = await api.get<{
+    success: boolean
+    message?: string
+    data?: { models?: ChannelSpeedModelRank[] }
+  }>('/api/data/channel-speed/models', { params })
+  if (!res.data.success || !res.data.data) {
+    throw new Error(res.data.message || 'Failed to load output speed')
+  }
+  return res.data.data.models ?? []
+}
+
+export async function getChannelSpeed(params: {
+  start_timestamp: number
+  end_timestamp: number
+  model_name: string
+  by_channel?: boolean
+}) {
+  const res = await api.get<{
+    success: boolean
+    message?: string
+    data?: ChannelSpeedData
+  }>('/api/data/channel-speed', {
+    params: {
+      start_timestamp: params.start_timestamp,
+      end_timestamp: params.end_timestamp,
+      model_name: params.model_name,
+      ...(params.by_channel ? { by_channel: 1 } : {}),
+    },
+  })
+  if (!res.data.success || !res.data.data) {
+    throw new Error(res.data.message || 'Failed to load output speed')
+  }
+  return {
+    points: res.data.data.points ?? [],
+    channels: res.data.data.channels ?? [],
+    other: res.data.data.other ?? null,
   }
 }
 

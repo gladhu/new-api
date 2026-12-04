@@ -306,6 +306,8 @@ func SetApiRouter(router *gin.Engine) {
 		dataRoute.GET("/cumulative", middleware.AdminAuth(), controller.GetCumulativeQuota)
 		dataRoute.GET("/cache-hit/models", middleware.AdminAuth(), controller.GetCacheHitModels)
 		dataRoute.GET("/cache-hit", middleware.AdminAuth(), controller.GetCacheHitRate)
+		dataRoute.GET("/channel-speed/models", middleware.AdminAuth(), controller.GetChannelSpeedModels)
+		dataRoute.GET("/channel-speed", middleware.AdminAuth(), controller.GetChannelSpeed)
 		dataRoute.GET("/flow", middleware.AdminAuth(), controller.GetAllFlowQuotaDates)
 		dataRoute.GET("/flow/self", middleware.UserAuth(), controller.GetUserFlowQuotaDates)
 

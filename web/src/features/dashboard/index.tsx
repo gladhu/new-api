@@ -84,6 +84,12 @@ const LazyCacheHitRateChart = lazy(() =>
   }))
 )
 
+const LazyChannelSpeedCharts = lazy(() =>
+  import('./components/models/channel-speed-charts').then((m) => ({
+    default: m.ChannelSpeedCharts,
+  }))
+)
+
 const LazyConsumptionDistributionChart = lazy(() =>
   import('./components/models/consumption-distribution-chart').then((m) => ({
     default: m.ConsumptionDistributionChart,
@@ -399,6 +405,11 @@ export function Dashboard() {
                   <FadeIn delay={0.05}>
                     <Suspense fallback={<PerformanceOverviewFallback />}>
                       <LazyPerformanceOverview />
+                    </Suspense>
+                  </FadeIn>
+                  <FadeIn delay={0.06}>
+                    <Suspense fallback={<ModelChartsFallback />}>
+                      <LazyChannelSpeedCharts />
                     </Suspense>
                   </FadeIn>
                   <FadeIn delay={0.08}>

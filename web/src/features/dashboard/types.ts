@@ -70,6 +70,33 @@ export interface CacheHitRateData {
   channels?: CacheHitChannel[]
 }
 
+export interface ChannelSpeedModelRank {
+  model_name: string
+  token_used: number
+}
+
+export interface ChannelSpeedPoint {
+  created_at: number
+  request_count: number
+  ttft_sum_ms: number
+  ttft_count: number
+  output_tokens: number
+  generation_ms: number
+}
+
+export interface ChannelSpeedChannel {
+  channel_id: number
+  channel_name: string
+  request_count: number
+  points: ChannelSpeedPoint[]
+}
+
+export interface ChannelSpeedData {
+  points: ChannelSpeedPoint[]
+  channels?: ChannelSpeedChannel[]
+  other?: ChannelSpeedChannel | null
+}
+
 export interface FlowQuotaDataItem {
   user_id?: number
   username?: string
