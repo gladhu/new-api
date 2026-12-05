@@ -70,6 +70,9 @@ func GetCacheHitModels(startTime int64, endTime int64, username string, limit in
 // GetCacheHitRate returns hourly cache-read and prompt sums for one model.
 // byChannel also returns the top channels; Points still includes every channel.
 func GetCacheHitRate(startTime int64, endTime int64, username string, modelName string, byChannel bool) (*CacheHitRate, error) {
+	if err := EnsureCacheHitHistory(modelName, startTime, endTime); err != nil {
+		return nil, err
+	}
 	tx := cacheHitScope(startTime, endTime, username).Where("model_name = ?", modelName)
 	if !byChannel {
 		points, err := scanCacheHitPoints(tx.

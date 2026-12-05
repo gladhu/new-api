@@ -62,6 +62,9 @@ func Record(sample Sample) {
 }
 
 func Query(modelName string, startTs int64, endTs int64, byChannel bool) (*model.ChannelSpeedSeries, error) {
+	if err := model.EnsureChannelSpeedHistory(modelName, startTs, endTs); err != nil {
+		return nil, err
+	}
 	rows, err := model.ListChannelSpeedHours(modelName, startTs, endTs)
 	if err != nil {
 		return nil, err
