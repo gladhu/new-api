@@ -53,6 +53,18 @@ function signInAsAdmin() {
   })
 }
 
+function rankedModels(partial: {
+  quota?: string[]
+  tokens?: string[]
+  count?: string[]
+}) {
+  return {
+    quota: partial.quota ?? [],
+    tokens: partial.tokens ?? [],
+    count: partial.count ?? [],
+  }
+}
+
 function renderChart(username?: string, kind: HourlyComparisonKind = 'quota') {
   const queryClient = new QueryClient({
     defaultOptions: { queries: { retry: false } },
@@ -89,7 +101,7 @@ describe('hourly comparison chart controls', () => {
     const user = userEvent.setup()
     signInAsAdmin()
     getCumulativeQuota.mockResolvedValue({
-      models: ['claude', 'gpt-4o'],
+      models: rankedModels({ quota: ['gpt-4o', 'claude'] }),
       points: [],
     })
 
@@ -117,7 +129,10 @@ describe('hourly comparison chart controls', () => {
   })
 
   test('sends the dashboard username only for an admin', async () => {
-    getCumulativeQuota.mockResolvedValue({ models: [], points: [] })
+    getCumulativeQuota.mockResolvedValue({
+      models: rankedModels({}),
+      points: [],
+    })
     signInAsAdmin()
 
     renderChart('  alice  ')
@@ -146,7 +161,10 @@ describe('hourly comparison chart controls', () => {
   test('lets you compare a day in the past month and clear it', async () => {
     const user = userEvent.setup()
     signInAsAdmin()
-    getCumulativeQuota.mockResolvedValue({ models: [], points: [] })
+    getCumulativeQuota.mockResolvedValue({
+      models: rankedModels({}),
+      points: [],
+    })
     renderChart()
 
     await user.click(
@@ -192,7 +210,10 @@ describe('hourly comparison chart controls', () => {
   test('lets the token chart switch between all, input and output tokens without refetching', async () => {
     const user = userEvent.setup()
     signInAsAdmin()
-    getCumulativeQuota.mockResolvedValue({ models: ['gpt-4o'], points: [] })
+    getCumulativeQuota.mockResolvedValue({
+      models: rankedModels({ tokens: ['gpt-4o'] }),
+      points: [],
+    })
 
     renderChart(undefined, 'tokens')
 
@@ -215,7 +236,7 @@ describe('hourly comparison chart controls', () => {
   test('shows each day average for the token unit cost and no token tabs', async () => {
     signInAsAdmin()
     getCumulativeQuota.mockResolvedValue({
-      models: ['gpt-4o'],
+      models: rankedModels({ tokens: ['gpt-4o'] }),
       points: [
         {
           created_at: Math.floor(Date.now() / 1000),
@@ -235,6 +256,66 @@ describe('hourly comparison chart controls', () => {
     expect(screen.getByText(/Today/)).toBeVisible()
     expect(screen.getByText(/Yesterday/)).toBeVisible()
     expect(screen.getByText(/Same day last week/)).toBeVisible()
+  })
+
+  test('the consumption chart lists models by quota and hides models with no quota', async () => {
+    const user = userEvent.setup()
+    signInAsAdmin()
+    getCumulativeQuota.mockResolvedValue({
+      models: rankedModels({
+        quota: ['gpt-4o', 'claude'],
+        tokens: ['mini'],
+        count: ['calls-only'],
+      }),
+      points: [],
+    })
+
+    renderChart(undefined, 'quota')
+
+    await user.click(screen.getByRole('combobox'))
+    expect(
+      (await screen.findAllByRole('option')).map((option) => option.textContent)
+    ).toEqual(['All models', 'gpt-4o', 'claude'])
+  })
+
+  test('the unit-cost chart lists models by token volume and hides models with no tokens', async () => {
+    const user = userEvent.setup()
+    signInAsAdmin()
+    getCumulativeQuota.mockResolvedValue({
+      models: rankedModels({
+        quota: ['gpt-4o'],
+        tokens: ['mini'],
+        count: [],
+      }),
+      points: [],
+    })
+
+    renderChart(undefined, 'unitCost')
+
+    await user.click(screen.getByRole('combobox'))
+    expect(
+      (await screen.findAllByRole('option')).map((option) => option.textContent)
+    ).toEqual(['All models', 'mini'])
+  })
+
+  test('the call chart lists models by call count and hides models with no calls', async () => {
+    const user = userEvent.setup()
+    signInAsAdmin()
+    getCumulativeQuota.mockResolvedValue({
+      models: rankedModels({
+        quota: ['gpt-4o'],
+        tokens: [],
+        count: ['calls-only'],
+      }),
+      points: [],
+    })
+
+    renderChart(undefined, 'calls')
+
+    await user.click(screen.getByRole('combobox'))
+    expect(
+      (await screen.findAllByRole('option')).map((option) => option.textContent)
+    ).toEqual(['All models', 'calls-only'])
   })
 
   test('shows the call trend error and no token tabs when the request fails', async () => {

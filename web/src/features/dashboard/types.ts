@@ -42,8 +42,14 @@ export interface HourlyQuotaPoint {
   completion_tokens?: number
 }
 
+export interface CumulativeModelRanks {
+  quota: string[]
+  tokens: string[]
+  count: string[]
+}
+
 export interface CumulativeQuotaData {
-  models: string[]
+  models: CumulativeModelRanks
   points: HourlyQuotaPoint[]
 }
 

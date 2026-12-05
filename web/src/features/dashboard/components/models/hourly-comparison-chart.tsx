@@ -26,7 +26,7 @@ import {
   X,
   type LucideIcon,
 } from 'lucide-react'
-import { useMemo, useState } from 'react'
+import { useEffect, useMemo, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 
 import { DatePicker } from '@/components/date-picker'
@@ -47,6 +47,7 @@ import {
   isSelectableCompareDay,
   type HourlyMetric,
 } from '@/features/dashboard/lib/cumulative-consumption'
+import type { CumulativeModelRanks } from '@/features/dashboard/types'
 import { formatCompactNumber, formatNumber, formatQuota } from '@/lib/format'
 import { ROLE } from '@/lib/roles'
 import { getStartOfDay } from '@/lib/time'
@@ -113,6 +114,16 @@ const HOURLY_COMPARISON_CONFIGS: Record<
   },
 }
 
+// Same cutoff as the cache-hit model list: five models with a positive total.
+// Unit cost follows token volume, because a model with no tokens has no per-token price.
+function cumulativeModelRank(
+  kind: HourlyComparisonKind
+): keyof CumulativeModelRanks {
+  if (kind === 'tokens' || kind === 'unitCost') return 'tokens'
+  if (kind === 'calls') return 'count'
+  return 'quota'
+}
+
 interface HourlyComparisonChartProps {
   kind: HourlyComparisonKind
   username?: string
@@ -159,18 +170,22 @@ export function HourlyComparisonChart(props: HourlyComparisonChartProps) {
     retry: false,
   })
 
-  const models = useMemo(() => query.data?.models ?? [], [query.data?.models])
-  const modelOptions = useMemo(() => {
-    const names = [...models]
-    if (selectedModel && !names.includes(selectedModel)) {
-      names.push(selectedModel)
+  const [rankedModels, setRankedModels] = useState<string[]>([])
+  useEffect(() => {
+    if (!query.isSuccess || !query.data) return
+    const next = query.data.models[cumulativeModelRank(props.kind)]
+    setRankedModels(next)
+    if (selectedModel !== '' && !next.includes(selectedModel)) {
+      setSelectedModel('')
     }
-    names.sort((left, right) => left.localeCompare(right))
-    return [
+  }, [props.kind, query.data, query.isSuccess, selectedModel])
+  const modelOptions = useMemo(
+    () => [
       { value: '', label: t('All models') },
-      ...names.map((name) => ({ value: name, label: name })),
-    ]
-  }, [models, selectedModel, t])
+      ...rankedModels.map((name) => ({ value: name, label: name })),
+    ],
+    [rankedModels, t]
+  )
 
   const fetchedAt = query.dataUpdatedAt
   const comparisonNow = useMemo(

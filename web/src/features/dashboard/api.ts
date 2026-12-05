@@ -85,8 +85,13 @@ export async function getCumulativeQuota(params: {
   if (!res.data.success || !res.data.data) {
     throw new Error(res.data.message || 'Failed to load cumulative consumption')
   }
+  const models = res.data.data.models
   return {
-    models: res.data.data.models ?? [],
+    models: {
+      quota: models?.quota ?? [],
+      tokens: models?.tokens ?? [],
+      count: models?.count ?? [],
+    },
     points: res.data.data.points ?? [],
   }
 }

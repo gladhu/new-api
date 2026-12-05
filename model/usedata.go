@@ -2,6 +2,7 @@ package model
 
 import (
 	"fmt"
+	"sort"
 	"sync"
 	"time"
 
@@ -225,11 +226,30 @@ type HourlyQuotaPoint struct {
 	CompletionTokens int   `json:"completion_tokens"`
 }
 
+// cumulativeModelLimit matches the cache-hit and channel-speed model dropdowns.
+const cumulativeModelLimit = 5
+
+// CumulativeModelRanks is the model dropdown for each comparison chart.
+// Each list is the five models with the largest positive total of that metric.
+// Unit cost uses Tokens: a model with no tokens has no per-token price.
+type CumulativeModelRanks struct {
+	Quota  []string `json:"quota"`
+	Tokens []string `json:"tokens"`
+	Count  []string `json:"count"`
+}
+
 // CumulativeQuota is the hourly series for the consumption/token/call comparison charts,
-// plus the model names available in the same window.
+// plus the busiest models in the same window.
 type CumulativeQuota struct {
-	Models []string           `json:"models"`
-	Points []HourlyQuotaPoint `json:"points"`
+	Models CumulativeModelRanks `json:"models"`
+	Points []HourlyQuotaPoint   `json:"points"`
+}
+
+type cumulativeModelUsage struct {
+	ModelName string `gorm:"column:model_name"`
+	Quota     int64  `gorm:"column:quota"`
+	TokenUsed int64  `gorm:"column:token_used"`
+	Count     int64  `gorm:"column:count"`
 }
 
 func cumulativeQuotaScope(startTime int64, endTime int64, userID int, username string) *gorm.DB {
@@ -245,27 +265,19 @@ func cumulativeQuotaScope(startTime int64, endTime int64, userID int, username s
 }
 
 // GetCumulativeQuotaData returns hourly quota sums for the comparison chart.
-// modelName filters the points only; Models always lists every model in the window.
+// modelName filters the points only. Models is ranked from every model in the window.
 func GetCumulativeQuotaData(startTime int64, endTime int64, userID int, username string, modelName string) (*CumulativeQuota, error) {
-	var modelRows []struct {
-		ModelName string `gorm:"column:model_name"`
-	}
+	usage := make([]cumulativeModelUsage, 0)
 	err := cumulativeQuotaScope(startTime, endTime, userID, username).
 		Where("model_name <> ?", "").
-		Select("model_name").
+		Select("model_name, COALESCE(SUM(quota), 0) AS quota, COALESCE(SUM(token_used), 0) AS token_used, COALESCE(SUM(count), 0) AS count").
 		Group("model_name").
-		Order("model_name asc").
-		Scan(&modelRows).Error
+		Having("SUM(quota) > 0 OR SUM(token_used) > 0 OR SUM(count) > 0").
+		Scan(&usage).Error
 	if err != nil {
 		return nil, err
 	}
-	models := make([]string, 0, len(modelRows))
-	for _, row := range modelRows {
-		if row.ModelName == "" {
-			continue
-		}
-		models = append(models, row.ModelName)
-	}
+	models := rankCumulativeModels(usage)
 
 	pointsQuery := cumulativeQuotaScope(startTime, endTime, userID, username)
 	if modelName != "" {
@@ -284,4 +296,38 @@ func GetCumulativeQuotaData(startTime int64, endTime int64, userID int, username
 		points = []HourlyQuotaPoint{}
 	}
 	return &CumulativeQuota{Models: models, Points: points}, nil
+}
+
+func rankCumulativeModels(rows []cumulativeModelUsage) CumulativeModelRanks {
+	return CumulativeModelRanks{
+		Quota:  rankCumulativeModelNames(rows, func(row cumulativeModelUsage) int64 { return row.Quota }),
+		Tokens: rankCumulativeModelNames(rows, func(row cumulativeModelUsage) int64 { return row.TokenUsed }),
+		Count:  rankCumulativeModelNames(rows, func(row cumulativeModelUsage) int64 { return row.Count }),
+	}
+}
+
+func rankCumulativeModelNames(rows []cumulativeModelUsage, value func(cumulativeModelUsage) int64) []string {
+	ranked := make([]cumulativeModelUsage, 0, len(rows))
+	for _, row := range rows {
+		if row.ModelName == "" || value(row) <= 0 {
+			continue
+		}
+		ranked = append(ranked, row)
+	}
+	sort.Slice(ranked, func(i, j int) bool {
+		left := value(ranked[i])
+		right := value(ranked[j])
+		if left != right {
+			return left > right
+		}
+		return ranked[i].ModelName < ranked[j].ModelName
+	})
+	if len(ranked) > cumulativeModelLimit {
+		ranked = ranked[:cumulativeModelLimit]
+	}
+	names := make([]string, 0, len(ranked))
+	for _, row := range ranked {
+		names = append(names, row.ModelName)
+	}
+	return names
 }

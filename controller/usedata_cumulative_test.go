@@ -62,6 +62,10 @@ func TestGetCumulativeQuotaFiltersByUsername(t *testing.T) {
 
 	payload := decodeCumulativeQuotaBody(t, recorder)
 	require.True(t, payload.Success, payload.Message)
-	require.Equal(t, []string{"gpt-b"}, payload.Data.Models)
+	require.Equal(t, model.CumulativeModelRanks{
+		Quota:  []string{"gpt-b"},
+		Tokens: []string{},
+		Count:  []string{},
+	}, payload.Data.Models)
 	require.Equal(t, []model.HourlyQuotaPoint{{CreatedAt: 1600, Quota: 70}}, payload.Data.Points)
 }

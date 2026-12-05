@@ -30,7 +30,11 @@ func TestGetCumulativeQuotaDataSumsHoursAndKeepsModelList(t *testing.T) {
 
 	all, err := GetCumulativeQuotaData(1000, 2000, 0, "", "")
 	require.NoError(t, err)
-	require.Equal(t, []string{"gpt-a", "gpt-b"}, all.Models)
+	require.Equal(t, CumulativeModelRanks{
+		Quota:  []string{"gpt-a", "gpt-b"},
+		Tokens: []string{"gpt-a", "gpt-b"},
+		Count:  []string{"gpt-a", "gpt-b"},
+	}, all.Models)
 	require.Equal(t, []HourlyQuotaPoint{
 		{CreatedAt: 1500, Quota: 195, Count: 6, TokenUsed: 50, PromptTokens: 34, CompletionTokens: 16},
 		{CreatedAt: 1600, Quota: 40, Count: 4, TokenUsed: 50, PromptTokens: 40, CompletionTokens: 10},
@@ -39,12 +43,16 @@ func TestGetCumulativeQuotaDataSumsHoursAndKeepsModelList(t *testing.T) {
 
 	filtered, err := GetCumulativeQuotaData(1000, 2000, 0, "", "gpt-a")
 	require.NoError(t, err)
-	require.Equal(t, []string{"gpt-a", "gpt-b"}, filtered.Models)
+	require.Equal(t, all.Models, filtered.Models)
 	require.Equal(t, []HourlyQuotaPoint{{CreatedAt: 1500, Quota: 195, Count: 6, TokenUsed: 50, PromptTokens: 34, CompletionTokens: 16}}, filtered.Points)
 
 	alice, err := GetCumulativeQuotaData(1000, 2000, 1, "", "")
 	require.NoError(t, err)
-	require.Equal(t, []string{"gpt-a", "gpt-b"}, alice.Models)
+	require.Equal(t, CumulativeModelRanks{
+		Quota:  []string{"gpt-a", "gpt-b"},
+		Tokens: []string{"gpt-b", "gpt-a"},
+		Count:  []string{"gpt-b", "gpt-a"},
+	}, alice.Models)
 	require.Equal(t, []HourlyQuotaPoint{
 		{CreatedAt: 1500, Quota: 125, Count: 3, TokenUsed: 38, PromptTokens: 25, CompletionTokens: 13},
 		{CreatedAt: 1600, Quota: 40, Count: 4, TokenUsed: 50, PromptTokens: 40, CompletionTokens: 10},
@@ -53,8 +61,40 @@ func TestGetCumulativeQuotaDataSumsHoursAndKeepsModelList(t *testing.T) {
 
 	bob, err := GetCumulativeQuotaData(1000, 2000, 0, "bob", "")
 	require.NoError(t, err)
-	require.Equal(t, []string{"gpt-a"}, bob.Models)
+	require.Equal(t, CumulativeModelRanks{
+		Quota:  []string{"gpt-a"},
+		Tokens: []string{"gpt-a"},
+		Count:  []string{"gpt-a"},
+	}, bob.Models)
 	require.Equal(t, []HourlyQuotaPoint{{CreatedAt: 1500, Quota: 70, Count: 3, TokenUsed: 12, PromptTokens: 9, CompletionTokens: 3}}, bob.Points)
+}
+
+func TestGetCumulativeQuotaDataKeepsTheFiveBusiestModels(t *testing.T) {
+	truncateTables(t)
+	for i, name := range []string{"m-a", "m-b", "m-c", "m-d", "m-e", "m-f"} {
+		require.NoError(t, DB.Create(&QuotaData{
+			ModelName: name,
+			CreatedAt: 1500,
+			Quota:     (6 - i) * 10,
+			TokenUsed: (i + 1) * 10,
+			Count:     1,
+		}).Error)
+	}
+	require.NoError(t, DB.Create(&QuotaData{
+		ModelName: "idle", CreatedAt: 1500,
+	}).Error)
+	require.NoError(t, DB.Create(&QuotaData{
+		ModelName: "tokens-only", CreatedAt: 1500, TokenUsed: 70,
+	}).Error)
+	require.NoError(t, DB.Create(&QuotaData{
+		ModelName: "calls-only", CreatedAt: 1500, Count: 9,
+	}).Error)
+
+	data, err := GetCumulativeQuotaData(1000, 2000, 0, "", "")
+	require.NoError(t, err)
+	require.Equal(t, []string{"m-a", "m-b", "m-c", "m-d", "m-e"}, data.Models.Quota)
+	require.Equal(t, []string{"tokens-only", "m-f", "m-e", "m-d", "m-c"}, data.Models.Tokens)
+	require.Equal(t, []string{"calls-only", "m-a", "m-b", "m-c", "m-d"}, data.Models.Count)
 }
 
 func TestLogQuotaDataAccumulatesPromptAndCompletionTokensAcrossFlushes(t *testing.T) {
