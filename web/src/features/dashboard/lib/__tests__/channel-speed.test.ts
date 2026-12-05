@@ -22,6 +22,7 @@ import {
   buildSpeedChannelSeries,
   buildSpeedComparisonSeries,
   firstTokenSeconds,
+  latencyAxisMax,
   outputTokenMs,
   summarizeSpeed,
 } from '@/features/dashboard/lib/channel-speed'
@@ -143,5 +144,12 @@ describe('channel speed', () => {
     )
     expect(all?.value).toBeCloseTo(2)
     expect(all?.requests).toBe(2)
+  })
+
+  test('caps the axis when a few hours are far above the rest', () => {
+    const usual = Array.from({ length: 20 }, () => 3)
+    expect(latencyAxisMax([...usual, 60])).toBeCloseTo(3 * 1.35)
+    expect(latencyAxisMax([10, 12, 14, 16, 18, 20, 22, 24])).toBeNull()
+    expect(latencyAxisMax([1, 60])).toBeNull()
   })
 })

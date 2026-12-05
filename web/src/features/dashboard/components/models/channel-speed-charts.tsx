@@ -45,6 +45,7 @@ import {
   formatFirstTokenLatency,
   formatOutputTokenLatency,
   hasSpeedValue,
+  latencyAxisMax,
   summarizeSpeed,
   type SpeedMetric,
   type SpeedSeriesPoint,
@@ -419,11 +420,20 @@ export function ChannelSpeedCharts() {
                 return `${rendered} · ${t('{{count}} calls', { count: row.requests ?? 0 })}`
               },
             })
+            const yMax = latencyAxisMax(points.map((point) => point.value))
             chartBody = (
               <VChart
                 key={`${metric.id}-${mode}-${selectedModel}-${channelDay.getTime()}-${compareDate?.getTime() ?? 'none'}-${resolvedTheme}`}
                 spec={{
                   ...built,
+                  axes:
+                    yMax == null
+                      ? built.axes
+                      : built.axes.map((axis) =>
+                          axis.orient === 'left'
+                            ? { ...axis, max: yMax, nice: false }
+                            : axis
+                        ),
                   line: {
                     ...built.line,
                     style: {

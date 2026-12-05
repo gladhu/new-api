@@ -50,6 +50,29 @@ export function formatOutputTokenLatency(ms: number): string {
   return `${ms.toFixed(1)} ms`
 }
 
+// latencyAxisMax keeps a few slow hours from stretching the axis.
+// The plotted values stay unchanged, so a hover still shows the real latency.
+export function latencyAxisMax(
+  values: Array<number | null | undefined>
+): number | null {
+  const sorted: number[] = []
+  for (const value of values) {
+    if (typeof value === 'number' && Number.isFinite(value) && value >= 0) {
+      sorted.push(value)
+    }
+  }
+  if (sorted.length < 8) return null
+  sorted.sort((left, right) => left - right)
+  const max = sorted.at(-1) ?? 0
+  const typicalIndex = Math.min(
+    sorted.length - 1,
+    Math.ceil(sorted.length * 0.95) - 1
+  )
+  const typical = sorted.at(typicalIndex) ?? max
+  if (typical <= 0 || max <= typical * 2) return null
+  return typical * 1.35
+}
+
 // firstTokenSeconds is ttft_sum_ms / ttft_count, in seconds.
 // A non-positive sample count has no latency.
 export function firstTokenSeconds(sumMs: number, count: number): number | null {
