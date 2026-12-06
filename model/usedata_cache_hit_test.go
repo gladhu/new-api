@@ -2,6 +2,7 @@ package model
 
 import (
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/require"
 )
@@ -115,6 +116,41 @@ func TestGetCacheHitRateKeepsEveryChannelInTheTotalAndLimitsTheSeries(t *testing
 	require.Equal(t, "ch-a", byChannel.Channels[0].ChannelName)
 	require.Equal(t, int64(108), byChannel.Channels[0].PromptTokens)
 	require.Equal(t, []int{1, 2, 3, 4, 5}, channelIDs(byChannel.Channels))
+}
+
+func TestGetStoredCacheHitRateDoesNotBackfillFromLogs(t *testing.T) {
+	truncateTables(t)
+	require.NoError(t, DB.Exec("DELETE FROM logs").Error)
+	require.NoError(t, DB.Exec("DELETE FROM quota_data").Error)
+	require.NoError(t, DB.Exec("DELETE FROM history_backfills").Error)
+
+	past := time.Now().Unix() - 7200
+	past = past - past%3600
+	require.NoError(t, DB.Create(&QuotaData{
+		UserID: 1, Username: "alice", ModelName: "gpt-a", CreatedAt: past,
+		UseGroup: "default", TokenID: 7, ChannelID: 3,
+		CachePromptTokens: 10, CacheReadTokens: 4,
+	}).Error)
+	require.NoError(t, DB.Create(&Log{
+		UserId: 1, Username: "alice", CreatedAt: past + 15, Type: LogTypeConsume,
+		ModelName: "gpt-a", ChannelId: 3, TokenId: 7, Group: "default",
+		PromptTokens: 60, Other: `{"cache_tokens":12}`,
+	}).Error)
+
+	got, err := GetStoredCacheHitRate(past, past+3599, "", "gpt-a")
+	require.NoError(t, err)
+	require.Equal(t, []CacheHitPoint{
+		{CreatedAt: past, CacheReadTokens: 4, PromptTokens: 10},
+	}, got.Points)
+
+	var row QuotaData
+	require.NoError(t, DB.Where("username = ?", "alice").First(&row).Error)
+	require.Equal(t, 4, row.CacheReadTokens)
+	require.Equal(t, 10, row.CachePromptTokens)
+
+	var marked int64
+	require.NoError(t, DB.Model(&HistoryBackfill{}).Count(&marked).Error)
+	require.Zero(t, marked)
 }
 
 func channelIDs(channels []CacheHitChannel) []int {

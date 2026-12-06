@@ -138,11 +138,11 @@ export function buildCacheHitSeries(input: {
   return series
 }
 
-export function summarizeCacheHit(
+function dayTokenTotals(
   points: CacheHitPoint[],
   day: Date,
   capAt?: Date
-): number | null {
+): { read: number; prompt: number } {
   const sameDay = Boolean(capAt && localDayKey(capAt) === localDayKey(day))
   const buckets = accumulateDay(points, day, sameDay ? capAt : undefined)
   const end = sameDay && capAt ? capAt.getHours() : HOURS_IN_DAY - 1
@@ -152,9 +152,59 @@ export function summarizeCacheHit(
     read += buckets.read[hour] ?? 0
     prompt += buckets.prompt[hour] ?? 0
   }
-  return cacheHitRate(read, prompt)
+  return { read, prompt }
 }
 
+export function summarizeCacheHit(
+  points: CacheHitPoint[],
+  day: Date,
+  capAt?: Date
+): number | null {
+  const totals = dayTokenTotals(points, day, capAt)
+  return cacheHitRate(totals.read, totals.prompt)
+}
+
+function orderedCacheHitDays(start: Date, end: Date): { first: Date; last: Date } {
+  const from = getStartOfDay(start)
+  const to = getStartOfDay(end)
+  if (from.getTime() <= to.getTime()) return { first: from, last: to }
+  return { first: to, last: from }
+}
+
+function eachCacheHitDay(start: Date, end: Date): Date[] {
+  const bounds = orderedCacheHitDays(start, end)
+  const days: Date[] = []
+  const cursor = new Date(bounds.first)
+  while (cursor.getTime() <= bounds.last.getTime()) {
+    days.push(new Date(cursor))
+    cursor.setDate(cursor.getDate() + 1)
+  }
+  return days
+}
+
+export function defaultCacheHitPeriod(now: Date): { start: Date; end: Date } {
+  const end = getStartOfDay(now)
+  return { start: shiftLocalDays(end, -6), end }
+}
+
+export function cacheHitSpan(start: Date, end: Date): {
+  start_timestamp: number
+  end_timestamp: number
+} {
+  const bounds = orderedCacheHitDays(start, end)
+  return {
+    start_timestamp: Math.floor(bounds.first.getTime() / 1000),
+    end_timestamp: Math.floor(getEndOfDay(bounds.last).getTime() / 1000),
+  }
+}
+
+export interface CacheHitDayTotal {
+  series: string
+  value: number | null
+}
+
+// buildCacheHitComparisonSeries draws one hourly line per day. totals is each
+// day's cache reads divided by that day's prompt tokens.
 export function buildCacheHitComparisonSeries(input: {
   now: Date
   today: CacheHitPoint[]
@@ -164,29 +214,35 @@ export function buildCacheHitComparisonSeries(input: {
   compare?: CacheHitPoint[]
   labels: { today: string; yesterday: string; lastWeek: string }
   compareLabel?: string
-}): CacheHitSeriesPoint[] {
+}): { points: CacheHitSeriesPoint[]; totals: CacheHitDayTotal[] } {
   const yesterday = shiftLocalDays(input.now, -1)
   const lastWeek = shiftLocalDays(input.now, -7)
-  const series = [
-    ...buildCacheHitSeries({
+  const days: Array<{
+    points: CacheHitPoint[]
+    day: Date
+    lastHour: number
+    series: string
+    capAt?: Date
+  }> = [
+    {
       points: input.today,
       day: input.now,
       lastHour: input.now.getHours(),
       series: input.labels.today,
       capAt: input.now,
-    }),
-    ...buildCacheHitSeries({
+    },
+    {
       points: input.yesterday,
       day: yesterday,
       lastHour: HOURS_IN_DAY - 1,
       series: input.labels.yesterday,
-    }),
-    ...buildCacheHitSeries({
+    },
+    {
       points: input.lastWeek,
       day: lastWeek,
       lastHour: HOURS_IN_DAY - 1,
       series: input.labels.lastWeek,
-    }),
+    },
   ]
   if (
     input.compareDate &&
@@ -195,16 +251,49 @@ export function buildCacheHitComparisonSeries(input: {
     isSelectableCompareDay(input.compareDate, input.now) &&
     localDayKey(input.compareDate) !== localDayKey(lastWeek)
   ) {
-    series.push(
+    days.push({
+      points: input.compare,
+      day: getStartOfDay(input.compareDate),
+      lastHour: HOURS_IN_DAY - 1,
+      series: input.compareLabel,
+    })
+  }
+  const points: CacheHitSeriesPoint[] = []
+  const totals: CacheHitDayTotal[] = []
+  for (const day of days) {
+    points.push(
       ...buildCacheHitSeries({
-        points: input.compare,
-        day: getStartOfDay(input.compareDate),
-        lastHour: HOURS_IN_DAY - 1,
-        series: input.compareLabel,
+        points: day.points,
+        day: day.day,
+        lastHour: day.lastHour,
+        series: day.series,
+        capAt: day.capAt,
       })
     )
+    totals.push({
+      series: day.series,
+      value: summarizeCacheHit(day.points, day.day, day.capAt),
+    })
   }
-  return series
+  return { points, totals }
+}
+
+// summarizeCacheHitRange is the selected period's rate: total cache reads
+// divided by total prompt tokens, not the average of the daily rates.
+export function summarizeCacheHitRange(
+  points: CacheHitPoint[],
+  start: Date,
+  end: Date,
+  now?: Date
+): number | null {
+  let read = 0
+  let prompt = 0
+  for (const day of eachCacheHitDay(start, end)) {
+    const totals = dayTokenTotals(points, day, now)
+    read += totals.read
+    prompt += totals.prompt
+  }
+  return cacheHitRate(read, prompt)
 }
 
 export function buildCacheHitChannelSeries(input: {

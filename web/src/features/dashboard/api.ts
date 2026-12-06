@@ -100,12 +100,20 @@ export async function getCacheHitModels(params: {
   start_timestamp: number
   end_timestamp: number
   username?: string
+  daily?: boolean
 }) {
   const res = await api.get<{
     success: boolean
     message?: string
     data?: { models?: CacheHitModelRank[] }
-  }>('/api/data/cache-hit/models', { params })
+  }>('/api/data/cache-hit/models', {
+    params: {
+      start_timestamp: params.start_timestamp,
+      end_timestamp: params.end_timestamp,
+      ...(params.username ? { username: params.username } : {}),
+      ...(params.daily ? { daily: 1 } : {}),
+    },
+  })
   if (!res.data.success || !res.data.data) {
     throw new Error(res.data.message || 'Failed to load cache hit rate')
   }
@@ -118,6 +126,7 @@ export async function getCacheHitRate(params: {
   model_name: string
   username?: string
   by_channel?: boolean
+  daily?: boolean
 }) {
   const res = await api.get<{
     success: boolean
@@ -130,6 +139,7 @@ export async function getCacheHitRate(params: {
       model_name: params.model_name,
       ...(params.username ? { username: params.username } : {}),
       ...(params.by_channel ? { by_channel: 1 } : {}),
+      ...(params.daily ? { daily: 1 } : {}),
     },
   })
   if (!res.data.success || !res.data.data) {

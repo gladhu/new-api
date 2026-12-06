@@ -163,13 +163,26 @@ func GetCumulativeQuota(c *gin.Context) {
 
 const maxCacheHitSpanSeconds int64 = 48 * 60 * 60
 
+// 366 local calendar days, plus two hours so a range that crosses daylight saving still fits.
+const maxCacheHitDailySpanSeconds int64 = 366*24*60*60 + 2*60*60
+
+// Daily ranges up to 32 days still fill missing cache columns from logs.
+// Longer ranges read the stored hourly sums so a full-year chart does not scan the log table.
+const maxCacheHitDailyBackfillSeconds int64 = 32 * 24 * 60 * 60
+
 func parseCacheHitRange(c *gin.Context) (int64, int64, bool) {
 	startTimestamp, endTimestamp, ok := parseFlowQuotaTimeRange(c)
 	if !ok {
 		return 0, 0, false
 	}
-	if endTimestamp-startTimestamp > maxCacheHitSpanSeconds {
-		common.ApiErrorMsg(c, "时间跨度不能超过 2 天")
+	limit := maxCacheHitSpanSeconds
+	message := "时间跨度不能超过 2 天"
+	if c.Query("daily") == "1" {
+		limit = maxCacheHitDailySpanSeconds
+		message = "时间跨度不能超过 366 天"
+	}
+	if endTimestamp-startTimestamp > limit {
+		common.ApiErrorMsg(c, message)
 		return 0, 0, false
 	}
 	return startTimestamp, endTimestamp, true
@@ -199,13 +212,19 @@ func GetCacheHitRate(c *gin.Context) {
 		return
 	}
 	byChannel := c.Query("by_channel") == "1"
-	data, err := model.GetCacheHitRate(
-		startTimestamp,
-		endTimestamp,
-		strings.TrimSpace(c.Query("username")),
-		modelName,
-		byChannel,
-	)
+	if byChannel && endTimestamp-startTimestamp > maxCacheHitSpanSeconds {
+		common.ApiErrorMsg(c, "时间跨度不能超过 2 天")
+		return
+	}
+	username := strings.TrimSpace(c.Query("username"))
+	daily := c.Query("daily") == "1"
+	var data *model.CacheHitRate
+	var err error
+	if daily && endTimestamp-startTimestamp > maxCacheHitDailyBackfillSeconds {
+		data, err = model.GetStoredCacheHitRate(startTimestamp, endTimestamp, username, modelName)
+	} else {
+		data, err = model.GetCacheHitRate(startTimestamp, endTimestamp, username, modelName, byChannel)
+	}
 	if err != nil {
 		common.ApiError(c, err)
 		return

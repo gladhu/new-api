@@ -21,19 +21,17 @@ import { describe, expect, test } from 'vitest'
 import {
   buildCacheHitChannelSeries,
   buildCacheHitComparisonSeries,
+  buildCacheHitSeries,
   cacheHitChannelLabels,
   cacheHitRate,
+  cacheHitSpan,
+  defaultCacheHitPeriod,
   summarizeCacheHit,
+  summarizeCacheHitRange,
 } from '@/features/dashboard/lib/cache-hit-rate'
 
 function unix(date: Date): number {
   return Math.floor(date.getTime() / 1000)
-}
-
-const labels = {
-  today: 'Today',
-  yesterday: 'Yesterday',
-  lastWeek: 'Same day last week',
 }
 
 describe('cache hit rate', () => {
@@ -60,11 +58,8 @@ describe('cache hit rate', () => {
   })
 
   test('leaves a zero-prompt hour blank and keeps a rate above one', () => {
-    const day = new Date(2026, 9, 28, 0, 0, 0)
-    const series = buildCacheHitComparisonSeries({
-      now,
-      labels,
-      today: [
+    const today = buildCacheHitSeries({
+      points: [
         {
           created_at: unix(new Date(2026, 9, 29, 10, 0, 0)),
           cache_read_tokens: 10,
@@ -81,7 +76,13 @@ describe('cache hit rate', () => {
           prompt_tokens: 5,
         },
       ],
-      yesterday: [
+      day: now,
+      lastHour: now.getHours(),
+      series: 'Today',
+      capAt: now,
+    })
+    const yesterday = buildCacheHitSeries({
+      points: [
         {
           created_at: unix(new Date(2026, 9, 28, 8, 0, 0)),
           cache_read_tokens: 30,
@@ -93,20 +94,20 @@ describe('cache hit rate', () => {
           prompt_tokens: 10,
         },
       ],
-      lastWeek: [],
+      day: new Date(2026, 9, 28),
+      lastHour: 23,
+      series: 'Yesterday',
     })
 
-    const today = series.filter((point) => point.series === 'Today')
-    const yesterday = series.filter((point) => point.series === 'Yesterday')
     expect(today).toHaveLength(16)
     expect(today[10]?.value).toBeCloseTo(0.1)
     expect(today.some((point) => point.hour === '16:00')).toBe(false)
     expect(yesterday[8]?.value).toBeNull()
     expect(yesterday[9]?.value).toBe(3)
-    expect(summarizeCacheHit([], day)).toBeNull()
+    expect(summarizeCacheHit([], new Date(2026, 9, 28))).toBeNull()
   })
 
-  test('uses the all-channel sums and does not repeat last week as a compare day', () => {
+  test('uses the all-channel sums for the selected day', () => {
     const day = new Date(2026, 9, 29, 0, 0, 0)
     const hour = unix(new Date(2026, 9, 29, 10, 0, 0))
     const series = buildCacheHitChannelSeries({
@@ -127,19 +128,109 @@ describe('cache hit rate', () => {
     })
     const all = series.find((point) => point.series === 'All channels' && point.hour === '10:00')
     expect(all?.value).toBeCloseTo(0.5)
+  })
 
-    const compared = buildCacheHitComparisonSeries({
+  test('gives each comparison day its token total and keeps the period total separate', () => {
+    const dayTotal = buildCacheHitComparisonSeries({
       now,
-      labels,
-      today: [],
-      yesterday: [],
-      lastWeek: [{ created_at: unix(new Date(2026, 9, 22, 1, 0, 0)), cache_read_tokens: 1, prompt_tokens: 2 }],
+      labels: {
+        today: 'Today',
+        yesterday: 'Yesterday',
+        lastWeek: 'Same day last week',
+      },
+      today: [
+        {
+          created_at: unix(new Date(2026, 9, 29, 10, 0, 0)),
+          cache_read_tokens: 90,
+          prompt_tokens: 100,
+        },
+        {
+          created_at: unix(new Date(2026, 9, 29, 11, 0, 0)),
+          cache_read_tokens: 0,
+          prompt_tokens: 900,
+        },
+        {
+          created_at: unix(new Date(2026, 9, 29, 16, 0, 0)),
+          cache_read_tokens: 100,
+          prompt_tokens: 100,
+        },
+      ],
+      yesterday: [
+        {
+          created_at: unix(new Date(2026, 9, 28, 9, 0, 0)),
+          cache_read_tokens: 30,
+          prompt_tokens: 10,
+        },
+      ],
+      lastWeek: [
+        {
+          created_at: unix(new Date(2026, 9, 22, 1, 0, 0)),
+          cache_read_tokens: 1,
+          prompt_tokens: 2,
+        },
+      ],
       compareDate: new Date(2026, 9, 22),
-      compare: [{ created_at: unix(new Date(2026, 9, 22, 1, 0, 0)), cache_read_tokens: 1, prompt_tokens: 1 }],
+      compare: [
+        {
+          created_at: unix(new Date(2026, 9, 22, 1, 0, 0)),
+          cache_read_tokens: 1,
+          prompt_tokens: 1,
+        },
+      ],
       compareLabel: '2026-10-22',
     })
-    expect(compared.some((point) => point.series === '2026-10-22')).toBe(false)
-    expect(compared.filter((point) => point.series === 'Same day last week')[1]?.value).toBeCloseTo(0.5)
+
+    const today = dayTotal.points.filter((point) => point.series === 'Today')
+    expect(today).toHaveLength(16)
+    expect(today[10]?.value).toBeCloseTo(0.9)
+    expect(today[11]?.value).toBeCloseTo(0)
+    expect(dayTotal.totals.find((item) => item.series === 'Today')?.value).toBeCloseTo(0.09)
+    expect(dayTotal.totals.find((item) => item.series === 'Yesterday')?.value).toBe(3)
+    expect(dayTotal.totals.find((item) => item.series === 'Same day last week')?.value).toBeCloseTo(0.5)
+    expect(dayTotal.points.some((point) => point.series === '2026-10-22')).toBe(false)
+
+    const periodStart = new Date(2026, 9, 1)
+    const periodEnd = new Date(2026, 9, 4)
+    const periodNow = new Date(2026, 9, 4, 12, 0, 0)
+    expect(
+      summarizeCacheHitRange(
+        [
+          {
+            created_at: unix(new Date(2026, 9, 1, 10, 0, 0)),
+            cache_read_tokens: 90,
+            prompt_tokens: 100,
+          },
+          {
+            created_at: unix(new Date(2026, 9, 2, 10, 0, 0)),
+            cache_read_tokens: 0,
+            prompt_tokens: 900,
+          },
+          {
+            created_at: unix(new Date(2026, 9, 4, 10, 0, 0)),
+            cache_read_tokens: 10,
+            prompt_tokens: 10,
+          },
+          {
+            created_at: unix(new Date(2026, 9, 4, 15, 0, 0)),
+            cache_read_tokens: 100,
+            prompt_tokens: 100,
+          },
+        ],
+        periodEnd,
+        periodStart,
+        periodNow
+      )
+    ).toBeCloseTo(100 / 1010)
+  })
+
+  test('defaults the period to the latest seven days', () => {
+    const range = defaultCacheHitPeriod(now)
+    const span = cacheHitSpan(range.start, range.end)
+
+    expect(range.start).toEqual(new Date(2026, 9, 23))
+    expect(range.end).toEqual(new Date(2026, 9, 29))
+    expect(span.end_timestamp - span.start_timestamp).toBeGreaterThan(6 * 24 * 60 * 60)
+    expect(span.end_timestamp - span.start_timestamp).toBeLessThan(8 * 24 * 60 * 60)
   })
 
   test('labels a missing channel and keeps duplicate names distinct', () => {

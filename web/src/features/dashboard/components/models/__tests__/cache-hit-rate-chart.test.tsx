@@ -111,11 +111,49 @@ describe('cache hit rate chart', () => {
 
     await user.click(screen.getByRole('tab', { name: 'All channels' }))
     await waitFor(() => {
-      const allCall = getCacheHitRate.mock.calls.find((call) => {
-        const params = call[0] as { by_channel?: boolean; model_name?: string }
-        return params.by_channel !== true && params.model_name === 'gpt-a'
+      const dayCalls = getCacheHitRate.mock.calls.filter((call) => {
+        const params = call[0] as {
+          by_channel?: boolean
+          daily?: boolean
+          model_name?: string
+          start_timestamp?: number
+          end_timestamp?: number
+        }
+        const span = (params.end_timestamp ?? 0) - (params.start_timestamp ?? 0)
+        return (
+          params.daily !== true &&
+          params.by_channel !== true &&
+          params.model_name === 'gpt-a' &&
+          span < 2 * 24 * 60 * 60
+        )
       })
-      expect(allCall).toBeTruthy()
+      const periodCall = getCacheHitRate.mock.calls.find((call) => {
+        const params = call[0] as {
+          daily?: boolean
+          model_name?: string
+          start_timestamp?: number
+          end_timestamp?: number
+        }
+        const span = (params.end_timestamp ?? 0) - (params.start_timestamp ?? 0)
+        return (
+          params.daily === true &&
+          params.model_name === 'gpt-a' &&
+          span > 6 * 24 * 60 * 60 &&
+          span < 8 * 24 * 60 * 60
+        )
+      })
+      expect(dayCalls.length).toBeGreaterThanOrEqual(3)
+      expect(periodCall).toBeTruthy()
+    })
+    expect(screen.getByRole('button', { name: 'Compare another day' })).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: 'Date Range' })).toHaveTextContent(
+      /\d{4}-\d{2}-\d{2} – \d{4}-\d{2}-\d{2}/
+    )
+    await waitFor(() => {
+      expect(screen.getByText(/Today/)).toBeInTheDocument()
+      expect(screen.getByText(/Yesterday/)).toBeInTheDocument()
+      expect(screen.getByText(/Same day last week/)).toBeInTheDocument()
+      expect(screen.getByText(/Period/)).toBeInTheDocument()
     })
   })
 })

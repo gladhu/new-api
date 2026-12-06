@@ -69,9 +69,22 @@ func GetCacheHitModels(startTime int64, endTime int64, username string, limit in
 
 // GetCacheHitRate returns hourly cache-read and prompt sums for one model.
 // byChannel also returns the top channels; Points still includes every channel.
+// Completed hours missing cache columns are filled from request logs first.
 func GetCacheHitRate(startTime int64, endTime int64, username string, modelName string, byChannel bool) (*CacheHitRate, error) {
-	if err := EnsureCacheHitHistory(modelName, startTime, endTime); err != nil {
-		return nil, err
+	return queryCacheHitRate(startTime, endTime, username, modelName, byChannel, true)
+}
+
+// GetStoredCacheHitRate sums the cache columns already stored on quota rows.
+// A multi-day chart uses this so the request does not scan a long stretch of logs.
+func GetStoredCacheHitRate(startTime int64, endTime int64, username string, modelName string) (*CacheHitRate, error) {
+	return queryCacheHitRate(startTime, endTime, username, modelName, false, false)
+}
+
+func queryCacheHitRate(startTime int64, endTime int64, username string, modelName string, byChannel bool, backfill bool) (*CacheHitRate, error) {
+	if backfill {
+		if err := EnsureCacheHitHistory(modelName, startTime, endTime); err != nil {
+			return nil, err
+		}
 	}
 	tx := cacheHitScope(startTime, endTime, username).Where("model_name = ?", modelName)
 	if !byChannel {

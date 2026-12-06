@@ -22,7 +22,7 @@ import { Percent, X } from 'lucide-react'
 import { useMemo, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 
-import { DatePicker } from '@/components/date-picker'
+import { DatePicker, DateRangePicker } from '@/components/date-picker'
 import { Button } from '@/components/ui/button'
 import { Combobox } from '@/components/ui/combobox'
 import { IconBadge } from '@/components/ui/icon-badge'
@@ -36,10 +36,13 @@ import {
   buildCacheHitComparisonSeries,
   cacheHitChannelLabels,
   cacheHitDayRange,
+  cacheHitSpan,
+  defaultCacheHitPeriod,
   formatCacheHitRate,
   hasCacheHitValue,
   isSelectableCacheHitDay,
   summarizeCacheHit,
+  summarizeCacheHitRange,
 } from '@/features/dashboard/lib/cache-hit-rate'
 import {
   buildCumulativeConsumptionSpec,
@@ -47,7 +50,6 @@ import {
   getCumulativeCompareBounds,
   isSelectableCompareDay,
 } from '@/features/dashboard/lib/cumulative-consumption'
-import type { CacheHitPoint } from '@/features/dashboard/types'
 import { ROLE } from '@/lib/roles'
 import { getStartOfDay } from '@/lib/time'
 import { useChartTheme } from '@/lib/use-chart-theme'
@@ -103,9 +105,11 @@ export function CacheHitRateChart(props: { username?: string }) {
   const [mode, setMode] = useState<CacheHitMode>('channels')
   const [channelDay, setChannelDay] = useState(() => getStartOfDay(new Date()))
   const [compareDate, setCompareDate] = useState<Date | undefined>(undefined)
+  const [periodRange, setPeriodRange] = useState(() => defaultCacheHitPeriod(new Date()))
 
   const today = getStartOfDay(new Date())
   const username = isAdmin ? props.username?.trim() : undefined
+  const periodSpan = cacheHitSpan(periodRange.start, periodRange.end)
   const modelRange = cacheHitDayRange(today)
   const modelsQuery = useQuery({
     queryKey: [
@@ -167,17 +171,39 @@ export function CacheHitRateChart(props: { username?: string }) {
     day: compareDate ?? today,
     enabled: queryEnabled && mode === 'all' && compareDate != null,
   })
+  const periodQuery = useQuery({
+    queryKey: [
+      'dashboard',
+      'cache-hit',
+      username ?? '',
+      selectedModel,
+      periodSpan.start_timestamp,
+      periodSpan.end_timestamp,
+      'period',
+    ],
+    queryFn: () =>
+      getCacheHitRate({
+        ...periodSpan,
+        model_name: selectedModel,
+        ...(username ? { username } : {}),
+        daily: true,
+      }),
+    enabled: queryEnabled && mode === 'all',
+    staleTime: 60 * 1000,
+    refetchInterval: 60 * 1000,
+    retry: false,
+  })
 
-  let activeQueries = [todayQuery, yesterdayQuery, lastWeekQuery]
+  let chartQueries = [todayQuery, yesterdayQuery, lastWeekQuery]
   if (mode === 'channels') {
-    activeQueries = [channelQuery]
+    chartQueries = [channelQuery]
   } else if (compareDate) {
-    activeQueries = [todayQuery, yesterdayQuery, lastWeekQuery, compareQuery]
+    chartQueries = [todayQuery, yesterdayQuery, lastWeekQuery, compareQuery]
   }
   const isLoading =
     modelsQuery.isLoading ||
-    activeQueries.some((query) => query.isLoading)
-  const isError = modelsQuery.isError || activeQueries.some((query) => query.isError)
+    chartQueries.some((query) => query.isLoading)
+  const isError = modelsQuery.isError || chartQueries.some((query) => query.isError)
 
   const comparisonUpdatedAt =
     mode === 'channels' ? channelQuery.dataUpdatedAt : todayQuery.dataUpdatedAt
@@ -194,6 +220,35 @@ export function CacheHitRateChart(props: { username?: string }) {
     [t]
   )
   const compareLabel = compareDate ? formatCumulativeDayLabel(compareDate) : ''
+  const comparisonReady =
+    todayQuery.isSuccess && yesterdayQuery.isSuccess && lastWeekQuery.isSuccess
+
+  const comparison = useMemo(() => {
+    if (mode !== 'all' || !comparisonReady) return null
+    if (compareDate && !compareQuery.isSuccess) return null
+    return buildCacheHitComparisonSeries({
+      now: comparisonNow,
+      today: todayQuery.data?.points ?? [],
+      yesterday: yesterdayQuery.data?.points ?? [],
+      lastWeek: lastWeekQuery.data?.points ?? [],
+      compareDate,
+      compare: compareQuery.data?.points,
+      labels,
+      compareLabel,
+    })
+  }, [
+    compareDate,
+    compareLabel,
+    compareQuery.data?.points,
+    compareQuery.isSuccess,
+    comparisonNow,
+    comparisonReady,
+    labels,
+    lastWeekQuery.data?.points,
+    mode,
+    todayQuery.data?.points,
+    yesterdayQuery.data?.points,
+  ])
 
   const chartPoints = useMemo(() => {
     if (mode === 'channels') {
@@ -211,46 +266,36 @@ export function CacheHitRateChart(props: { username?: string }) {
         })),
       })
     }
-    if (!todayQuery.isSuccess || !yesterdayQuery.isSuccess || !lastWeekQuery.isSuccess) {
-      return []
-    }
-    return buildCacheHitComparisonSeries({
-      now: comparisonNow,
-      today: todayQuery.data?.points ?? [],
-      yesterday: yesterdayQuery.data?.points ?? [],
-      lastWeek: lastWeekQuery.data?.points ?? [],
-      compareDate,
-      compare: compareQuery.data?.points,
-      labels,
-      compareLabel,
-    })
+    return comparison?.points ?? []
   }, [
     channelDay,
     channelQuery.data,
     channelQuery.isSuccess,
-    compareDate,
-    compareLabel,
-    compareQuery.data?.points,
+    comparison,
     comparisonNow,
-    labels,
-    lastWeekQuery.data?.points,
-    lastWeekQuery.isSuccess,
     mode,
     t,
-    todayQuery.data?.points,
-    todayQuery.isSuccess,
-    yesterdayQuery.data?.points,
-    yesterdayQuery.isSuccess,
   ])
 
-  const summaryDay = mode === 'channels' ? channelDay : comparisonNow
-  const summaryPoints: CacheHitPoint[] =
-    mode === 'channels'
-      ? (channelQuery.data?.points ?? [])
-      : (todayQuery.data?.points ?? [])
-  const summaryRate = summarizeCacheHit(summaryPoints, summaryDay, comparisonNow)
-  const summaryText =
-    summaryRate == null ? t('No data') : formatCacheHitRate(summaryRate)
+  const channelSummary = summarizeCacheHit(
+    channelQuery.data?.points ?? [],
+    channelDay,
+    comparisonNow
+  )
+  const channelSummaryText =
+    channelSummary == null ? t('No data') : formatCacheHitRate(channelSummary)
+  const periodUpdatedAt = periodQuery.dataUpdatedAt
+  const periodNow = useMemo(
+    () => (periodUpdatedAt > 0 ? new Date(periodUpdatedAt) : new Date()),
+    [periodUpdatedAt]
+  )
+  const periodRate = summarizeCacheHitRange(
+    periodQuery.data?.points ?? [],
+    periodRange.start,
+    periodRange.end,
+    periodNow
+  )
+  const periodText = periodRate == null ? t('No data') : formatCacheHitRate(periodRate)
 
   const spec = useMemo(() => {
     if (!hasCacheHitValue(chartPoints)) return null
@@ -272,8 +317,8 @@ export function CacheHitRateChart(props: { username?: string }) {
 
   if (!isAdmin) return null
 
-  const compareBounds = getCumulativeCompareBounds(new Date())
   const channelMin = shiftDays(today, -CACHE_HIT_DAY_LOOKBACK)
+  const compareBounds = getCumulativeCompareBounds(new Date())
   let chartBody
   if (isLoading) {
     chartBody = <Skeleton className='h-full w-full' />
@@ -321,10 +366,20 @@ export function CacheHitRateChart(props: { username?: string }) {
           <div className='min-w-0'>
             <div className='flex flex-wrap items-baseline gap-x-2'>
               <div className='text-sm font-semibold'>{t('Cache hit rate')}</div>
-              {selectedModel !== '' && !isLoading ? (
+              {mode === 'channels' && selectedModel !== '' && !isLoading ? (
                 <span className='text-muted-foreground text-xs'>
-                  {mode === 'channels' ? formatCumulativeDayLabel(channelDay) : t('Today')}{' '}
-                  {summaryText}
+                  {formatCumulativeDayLabel(channelDay)} {channelSummaryText}
+                </span>
+              ) : null}
+              {mode === 'all' && comparison ? (
+                <span className='text-muted-foreground text-xs'>
+                  {comparison.totals.map((item, index) => (
+                    <span key={item.series}>
+                      {index > 0 ? ' · ' : ''}
+                      {item.series}{' '}
+                      {item.value == null ? t('No data') : formatCacheHitRate(item.value)}
+                    </span>
+                  ))}
                 </span>
               ) : null}
             </div>
@@ -371,42 +426,69 @@ export function CacheHitRateChart(props: { username?: string }) {
               className='h-8 w-full min-w-0 sm:w-[180px]'
             />
           ) : (
-            <div className='flex min-w-0 items-center gap-1 sm:w-[220px]'>
-              <DatePicker
-                selected={compareDate}
-                onSelect={(date) => {
-                  if (!date) {
-                    setCompareDate(undefined)
-                    return
+            <>
+              <div className='flex min-w-0 items-center gap-1 sm:w-[220px]'>
+                <DatePicker
+                  selected={compareDate}
+                  onSelect={(date) => {
+                    if (!date) {
+                      setCompareDate(undefined)
+                      return
+                    }
+                    if (!isSelectableCompareDay(date, new Date())) return
+                    setCompareDate(getStartOfDay(date))
+                  }}
+                  placeholder={t('Compare another day')}
+                  ariaLabel={
+                    compareDate
+                      ? `${t('Compare another day')}: ${compareLabel}`
+                      : t('Compare another day')
                   }
-                  if (!isSelectableCompareDay(date, new Date())) return
-                  setCompareDate(getStartOfDay(date))
-                }}
-                placeholder={t('Compare another day')}
-                ariaLabel={
-                  compareDate
-                    ? `${t('Compare another day')}: ${compareLabel}`
-                    : t('Compare another day')
-                }
-                disabled={(date) => !isSelectableCompareDay(date, new Date())}
-                defaultMonth={compareDate ?? compareBounds.max}
-                startMonth={compareBounds.min}
-                endMonth={compareBounds.max}
-                className='h-8 w-full min-w-0'
-              />
-              {compareDate ? (
-                <Button
-                  type='button'
-                  variant='ghost'
-                  size='icon'
-                  className='size-8 shrink-0'
-                  aria-label={t('Clear comparison day')}
-                  onClick={() => setCompareDate(undefined)}
-                >
-                  <X />
-                </Button>
-              ) : null}
-            </div>
+                  disabled={(date) => !isSelectableCompareDay(date, new Date())}
+                  defaultMonth={compareDate ?? compareBounds.max}
+                  startMonth={compareBounds.min}
+                  endMonth={compareBounds.max}
+                  className='h-8 w-full min-w-0'
+                />
+                {compareDate ? (
+                  <Button
+                    type='button'
+                    variant='ghost'
+                    size='icon'
+                    className='size-8 shrink-0'
+                    aria-label={t('Clear comparison day')}
+                    onClick={() => setCompareDate(undefined)}
+                  >
+                    <X />
+                  </Button>
+                ) : null}
+              </div>
+              <div className='flex min-w-0 items-center gap-2'>
+                <DateRangePicker
+                  selected={{ from: periodRange.start, to: periodRange.end }}
+                  onSelect={(range) => {
+                    const now = new Date()
+                    if (!isSelectableCacheHitDay(range.from, now)) return
+                    if (!isSelectableCacheHitDay(range.to, now)) return
+                    setPeriodRange({ start: range.from, end: range.to })
+                  }}
+                  ariaLabel={t('Date Range')}
+                  disabled={(date) => !isSelectableCacheHitDay(date, new Date())}
+                  defaultMonth={periodRange.end}
+                  startMonth={channelMin}
+                  endMonth={today}
+                  className='h-8 w-full min-w-0 sm:w-[220px]'
+                />
+                <span className='text-muted-foreground shrink-0 text-xs'>
+                  {t('Period')}{' '}
+                  {periodQuery.isLoading ? (
+                    <Skeleton className='inline-block h-3 w-12 align-middle' />
+                  ) : (
+                    periodText
+                  )}
+                </span>
+              </div>
+            </>
           )}
         </div>
       </div>
