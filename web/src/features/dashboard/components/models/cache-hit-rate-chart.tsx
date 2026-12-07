@@ -34,6 +34,7 @@ import {
   CACHE_HIT_DAY_LOOKBACK,
   buildCacheHitChannelSeries,
   buildCacheHitComparisonSeries,
+  buildCacheHitDailySeries,
   cacheHitChannelLabels,
   cacheHitDayRange,
   cacheHitSpan,
@@ -56,7 +57,7 @@ import { useChartTheme } from '@/lib/use-chart-theme'
 import { VCHART_OPTION } from '@/lib/vchart'
 import { useAuthStore } from '@/stores/auth-store'
 
-type CacheHitMode = 'channels' | 'all'
+type CacheHitMode = 'channels' | 'all' | 'daily'
 
 function shiftDays(day: Date, days: number): Date {
   const next = getStartOfDay(day)
@@ -188,7 +189,7 @@ export function CacheHitRateChart(props: { username?: string }) {
         ...(username ? { username } : {}),
         daily: true,
       }),
-    enabled: queryEnabled && mode === 'all',
+    enabled: queryEnabled && mode === 'daily',
     staleTime: 60 * 1000,
     refetchInterval: 60 * 1000,
     retry: false,
@@ -197,6 +198,8 @@ export function CacheHitRateChart(props: { username?: string }) {
   let chartQueries = [todayQuery, yesterdayQuery, lastWeekQuery]
   if (mode === 'channels') {
     chartQueries = [channelQuery]
+  } else if (mode === 'daily') {
+    chartQueries = [periodQuery]
   } else if (compareDate) {
     chartQueries = [todayQuery, yesterdayQuery, lastWeekQuery, compareQuery]
   }
@@ -250,7 +253,23 @@ export function CacheHitRateChart(props: { username?: string }) {
     yesterdayQuery.data?.points,
   ])
 
+  const periodUpdatedAt = periodQuery.dataUpdatedAt
+  const periodNow = useMemo(
+    () => (periodUpdatedAt > 0 ? new Date(periodUpdatedAt) : new Date()),
+    [periodUpdatedAt]
+  )
+
   const chartPoints = useMemo(() => {
+    if (mode === 'daily') {
+      if (!periodQuery.isSuccess) return []
+      return buildCacheHitDailySeries({
+        points: periodQuery.data?.points ?? [],
+        start: periodRange.start,
+        end: periodRange.end,
+        now: periodNow,
+        series: selectedModel,
+      })
+    }
     if (mode === 'channels') {
       if (!channelQuery.isSuccess) return []
       const channels = channelQuery.data?.channels ?? []
@@ -274,6 +293,12 @@ export function CacheHitRateChart(props: { username?: string }) {
     comparison,
     comparisonNow,
     mode,
+    periodNow,
+    periodQuery.data?.points,
+    periodQuery.isSuccess,
+    periodRange.end,
+    periodRange.start,
+    selectedModel,
     t,
   ])
 
@@ -284,11 +309,6 @@ export function CacheHitRateChart(props: { username?: string }) {
   )
   const channelSummaryText =
     channelSummary == null ? t('No data') : formatCacheHitRate(channelSummary)
-  const periodUpdatedAt = periodQuery.dataUpdatedAt
-  const periodNow = useMemo(
-    () => (periodUpdatedAt > 0 ? new Date(periodUpdatedAt) : new Date()),
-    [periodUpdatedAt]
-  )
   const periodRate = summarizeCacheHitRange(
     periodQuery.data?.points ?? [],
     periodRange.start,
@@ -343,7 +363,7 @@ export function CacheHitRateChart(props: { username?: string }) {
   } else if (themeReady && spec) {
     chartBody = (
       <VChart
-        key={`${mode}-${selectedModel}-${channelDay.getTime()}-${compareDate?.getTime() ?? 'none'}-${resolvedTheme}`}
+        key={`${mode}-${selectedModel}-${channelDay.getTime()}-${compareDate?.getTime() ?? 'none'}-${periodRange.start.getTime()}-${periodRange.end.getTime()}-${resolvedTheme}`}
         spec={{
           ...spec,
           theme: resolvedTheme === 'dark' ? 'dark' : 'light',
@@ -384,7 +404,9 @@ export function CacheHitRateChart(props: { username?: string }) {
               ) : null}
             </div>
             <div className='text-muted-foreground text-xs'>
-              {t('Cache read tokens divided by prompt tokens, by hour')}
+              {mode === 'daily'
+                ? t('Cache read tokens divided by prompt tokens, by day')
+                : t('Cache read tokens divided by prompt tokens, by hour')}
             </div>
           </div>
         </div>
@@ -393,6 +415,7 @@ export function CacheHitRateChart(props: { username?: string }) {
             <TabsList>
               <TabsTrigger value='channels'>{t('By channel')}</TabsTrigger>
               <TabsTrigger value='all'>{t('All channels')}</TabsTrigger>
+              <TabsTrigger value='daily'>{t('By day')}</TabsTrigger>
             </TabsList>
           </Tabs>
           <div className='min-w-0 flex-1 sm:w-[220px] sm:flex-none'>
@@ -425,71 +448,72 @@ export function CacheHitRateChart(props: { username?: string }) {
               endMonth={today}
               className='h-8 w-full min-w-0 sm:w-[180px]'
             />
-          ) : (
-            <>
-              <div className='flex min-w-0 items-center gap-1 sm:w-[220px]'>
-                <DatePicker
-                  selected={compareDate}
-                  onSelect={(date) => {
-                    if (!date) {
-                      setCompareDate(undefined)
-                      return
-                    }
-                    if (!isSelectableCompareDay(date, new Date())) return
-                    setCompareDate(getStartOfDay(date))
-                  }}
-                  placeholder={t('Compare another day')}
-                  ariaLabel={
-                    compareDate
-                      ? `${t('Compare another day')}: ${compareLabel}`
-                      : t('Compare another day')
+          ) : null}
+          {mode === 'all' ? (
+            <div className='flex min-w-0 items-center gap-1 sm:w-[220px]'>
+              <DatePicker
+                selected={compareDate}
+                onSelect={(date) => {
+                  if (!date) {
+                    setCompareDate(undefined)
+                    return
                   }
-                  disabled={(date) => !isSelectableCompareDay(date, new Date())}
-                  defaultMonth={compareDate ?? compareBounds.max}
-                  startMonth={compareBounds.min}
-                  endMonth={compareBounds.max}
-                  className='h-8 w-full min-w-0'
-                />
-                {compareDate ? (
-                  <Button
-                    type='button'
-                    variant='ghost'
-                    size='icon'
-                    className='size-8 shrink-0'
-                    aria-label={t('Clear comparison day')}
-                    onClick={() => setCompareDate(undefined)}
-                  >
-                    <X />
-                  </Button>
-                ) : null}
-              </div>
-              <div className='flex min-w-0 items-center gap-2'>
-                <DateRangePicker
-                  selected={{ from: periodRange.start, to: periodRange.end }}
-                  onSelect={(range) => {
-                    const now = new Date()
-                    if (!isSelectableCacheHitDay(range.from, now)) return
-                    if (!isSelectableCacheHitDay(range.to, now)) return
-                    setPeriodRange({ start: range.from, end: range.to })
-                  }}
-                  ariaLabel={t('Date Range')}
-                  disabled={(date) => !isSelectableCacheHitDay(date, new Date())}
-                  defaultMonth={periodRange.end}
-                  startMonth={channelMin}
-                  endMonth={today}
-                  className='h-8 w-full min-w-0 sm:w-[220px]'
-                />
-                <span className='text-muted-foreground shrink-0 text-xs'>
-                  {t('Period')}{' '}
-                  {periodQuery.isLoading ? (
-                    <Skeleton className='inline-block h-3 w-12 align-middle' />
-                  ) : (
-                    periodText
-                  )}
-                </span>
-              </div>
-            </>
-          )}
+                  if (!isSelectableCompareDay(date, new Date())) return
+                  setCompareDate(getStartOfDay(date))
+                }}
+                placeholder={t('Compare another day')}
+                ariaLabel={
+                  compareDate
+                    ? `${t('Compare another day')}: ${compareLabel}`
+                    : t('Compare another day')
+                }
+                disabled={(date) => !isSelectableCompareDay(date, new Date())}
+                defaultMonth={compareDate ?? compareBounds.max}
+                startMonth={compareBounds.min}
+                endMonth={compareBounds.max}
+                className='h-8 w-full min-w-0'
+              />
+              {compareDate ? (
+                <Button
+                  type='button'
+                  variant='ghost'
+                  size='icon'
+                  className='size-8 shrink-0'
+                  aria-label={t('Clear comparison day')}
+                  onClick={() => setCompareDate(undefined)}
+                >
+                  <X />
+                </Button>
+              ) : null}
+            </div>
+          ) : null}
+          {mode === 'daily' ? (
+            <div className='flex min-w-0 items-center gap-2'>
+              <DateRangePicker
+                selected={{ from: periodRange.start, to: periodRange.end }}
+                onSelect={(range) => {
+                  const now = new Date()
+                  if (!isSelectableCacheHitDay(range.from, now)) return
+                  if (!isSelectableCacheHitDay(range.to, now)) return
+                  setPeriodRange({ start: range.from, end: range.to })
+                }}
+                ariaLabel={t('Date Range')}
+                disabled={(date) => !isSelectableCacheHitDay(date, new Date())}
+                defaultMonth={periodRange.end}
+                startMonth={channelMin}
+                endMonth={today}
+                className='h-8 w-full min-w-0 sm:w-[220px]'
+              />
+              <span className='text-muted-foreground shrink-0 text-xs'>
+                {t('Period')}{' '}
+                {periodQuery.isLoading ? (
+                  <Skeleton className='inline-block h-3 w-12 align-middle' />
+                ) : (
+                  periodText
+                )}
+              </span>
+            </div>
+          ) : null}
         </div>
       </div>
       <div className='h-[300px] p-1.5 sm:h-96 sm:p-2' aria-busy={isLoading}>

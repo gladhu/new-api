@@ -35,8 +35,19 @@ vi.mock('@/features/dashboard/api', () => ({
   getCacheHitRate: (...args: unknown[]) => getCacheHitRate(...args),
 }))
 
+const chartSpecs: Array<{
+  data?: Array<{ values?: Array<{ hour?: string; series?: string; value?: number | null }> }>
+}> = []
+
 vi.mock('@visactor/react-vchart', () => ({
-  VChart: () => null,
+  VChart: (props: {
+    spec?: {
+      data?: Array<{ values?: Array<{ hour?: string; series?: string; value?: number | null }> }>
+    }
+  }) => {
+    chartSpecs.push(props.spec ?? {})
+    return null
+  },
 }))
 
 vi.mock('@/lib/use-chart-theme', () => ({
@@ -56,6 +67,7 @@ function renderChart(username?: string) {
 
 describe('cache hit rate chart', () => {
   afterEach(() => {
+    chartSpecs.length = 0
     getCacheHitModels.mockReset()
     getCacheHitRate.mockReset()
     useAuthStore.getState().auth.setUser(null)
@@ -127,6 +139,25 @@ describe('cache hit rate chart', () => {
           span < 2 * 24 * 60 * 60
         )
       })
+      expect(dayCalls.length).toBeGreaterThanOrEqual(3)
+    })
+    expect(screen.getByRole('button', { name: 'Compare another day' })).toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: 'Date Range' })).not.toBeInTheDocument()
+    await waitFor(() => {
+      expect(screen.getByText(/Today/)).toBeInTheDocument()
+      expect(screen.getByText(/Yesterday/)).toBeInTheDocument()
+      expect(screen.getByText(/Same day last week/)).toBeInTheDocument()
+    })
+
+    expect(
+      getCacheHitRate.mock.calls.some((call) => {
+        const params = call[0] as { daily?: boolean }
+        return params.daily === true
+      })
+    ).toBe(false)
+
+    await user.click(screen.getByRole('tab', { name: 'By day' }))
+    await waitFor(() => {
       const periodCall = getCacheHitRate.mock.calls.find((call) => {
         const params = call[0] as {
           daily?: boolean
@@ -142,18 +173,22 @@ describe('cache hit rate chart', () => {
           span < 8 * 24 * 60 * 60
         )
       })
-      expect(dayCalls.length).toBeGreaterThanOrEqual(3)
       expect(periodCall).toBeTruthy()
     })
-    expect(screen.getByRole('button', { name: 'Compare another day' })).toBeInTheDocument()
     expect(screen.getByRole('button', { name: 'Date Range' })).toHaveTextContent(
       /\d{4}-\d{2}-\d{2} – \d{4}-\d{2}-\d{2}/
     )
+    expect(screen.getByText(/Period/)).toBeInTheDocument()
+    expect(
+      screen.getByText('Cache read tokens divided by prompt tokens, by day')
+    ).toBeInTheDocument()
     await waitFor(() => {
-      expect(screen.getByText(/Today/)).toBeInTheDocument()
-      expect(screen.getByText(/Yesterday/)).toBeInTheDocument()
-      expect(screen.getByText(/Same day last week/)).toBeInTheDocument()
-      expect(screen.getByText(/Period/)).toBeInTheDocument()
+      const dailyValues = chartSpecs.at(-1)?.data?.[0]?.values ?? []
+      expect(dailyValues).toHaveLength(7)
+      expect(dailyValues.every((point) => point.series === 'gpt-a')).toBe(true)
+      expect(dailyValues.at(-1)?.hour).toMatch(/^\d{4}-\d{2}-\d{2}$/)
+      expect(dailyValues.at(-1)?.value).toBeCloseTo(0.25)
+      expect(dailyValues.slice(0, 6).every((point) => point.value == null)).toBe(true)
     })
   })
 })

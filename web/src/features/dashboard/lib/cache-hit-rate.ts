@@ -16,7 +16,10 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 
 For commercial licensing, please contact support@quantumnous.com
 */
-import { isSelectableCompareDay } from '@/features/dashboard/lib/cumulative-consumption'
+import {
+  formatCumulativeDayLabel,
+  isSelectableCompareDay,
+} from '@/features/dashboard/lib/cumulative-consumption'
 import type { CacheHitPoint } from '@/features/dashboard/types'
 import { getEndOfDay, getStartOfDay } from '@/lib/time'
 
@@ -276,6 +279,23 @@ export function buildCacheHitComparisonSeries(input: {
     })
   }
   return { points, totals }
+}
+
+// buildCacheHitDailySeries is one point per day. Each value is that day's cache
+// reads divided by that day's prompt tokens. A day with no prompt tokens is blank.
+export function buildCacheHitDailySeries(input: {
+  points: CacheHitPoint[]
+  start: Date
+  end: Date
+  now?: Date
+  series: string
+}): CacheHitSeriesPoint[] {
+  return eachCacheHitDay(input.start, input.end).map((day, index) => ({
+    hour: formatCumulativeDayLabel(day),
+    hourIndex: index,
+    series: input.series,
+    value: summarizeCacheHit(input.points, day, input.now),
+  }))
 }
 
 // summarizeCacheHitRange is the selected period's rate: total cache reads

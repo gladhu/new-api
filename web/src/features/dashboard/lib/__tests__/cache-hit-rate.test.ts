@@ -21,6 +21,7 @@ import { describe, expect, test } from 'vitest'
 import {
   buildCacheHitChannelSeries,
   buildCacheHitComparisonSeries,
+  buildCacheHitDailySeries,
   buildCacheHitSeries,
   cacheHitChannelLabels,
   cacheHitRate,
@@ -221,6 +222,50 @@ describe('cache hit rate', () => {
         periodNow
       )
     ).toBeCloseTo(100 / 1010)
+  })
+
+  test('draws one point per day and leaves a day without prompts blank', () => {
+    const periodNow = new Date(2026, 9, 4, 12, 0, 0)
+    const series = buildCacheHitDailySeries({
+      points: [
+        {
+          created_at: unix(new Date(2026, 9, 1, 10, 0, 0)),
+          cache_read_tokens: 90,
+          prompt_tokens: 100,
+        },
+        {
+          created_at: unix(new Date(2026, 9, 2, 10, 0, 0)),
+          cache_read_tokens: 0,
+          prompt_tokens: 900,
+        },
+        {
+          created_at: unix(new Date(2026, 9, 4, 10, 0, 0)),
+          cache_read_tokens: 10,
+          prompt_tokens: 10,
+        },
+        {
+          created_at: unix(new Date(2026, 9, 4, 15, 0, 0)),
+          cache_read_tokens: 100,
+          prompt_tokens: 100,
+        },
+      ],
+      start: new Date(2026, 9, 4),
+      end: new Date(2026, 9, 1),
+      now: periodNow,
+      series: 'gpt-a',
+    })
+
+    expect(series.map((point) => point.hour)).toEqual([
+      '2026-10-01',
+      '2026-10-02',
+      '2026-10-03',
+      '2026-10-04',
+    ])
+    expect(series.map((point) => point.series)).toEqual(['gpt-a', 'gpt-a', 'gpt-a', 'gpt-a'])
+    expect(series[0]?.value).toBeCloseTo(0.9)
+    expect(series[1]?.value).toBe(0)
+    expect(series[2]?.value).toBeNull()
+    expect(series[3]?.value).toBe(1)
   })
 
   test('defaults the period to the latest seven days', () => {
