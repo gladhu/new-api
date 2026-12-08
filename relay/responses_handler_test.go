@@ -1251,6 +1251,13 @@ func TestIsAdditionalPropertiesRequiredError(t *testing.T) {
 	}
 }
 
+func assertAdditionalPropertiesFalse(t *testing.T, body []byte, path string) {
+	t.Helper()
+	value := gjson.GetBytes(body, path)
+	assert.Truef(t, value.Exists(), "%s should be present", path)
+	assert.Falsef(t, value.Bool(), "%s should be false", path)
+}
+
 func TestCloseAdditionalPropertiesInBody(t *testing.T) {
 	chat := []byte(`{"model":"gpt-4o","messages":[{"role":"user","content":"hi"}],"response_format":{"type":"json_schema","json_schema":` + decisionJSONSchema + `}}`)
 	closed, ok := closeAdditionalPropertiesInBody(chat)
@@ -1259,13 +1266,12 @@ func TestCloseAdditionalPropertiesInBody(t *testing.T) {
 	assert.Equal(t, "decision", gjson.GetBytes(closed, "response_format.json_schema.name").String())
 	assert.False(t, gjson.GetBytes(closed, "response_format.additionalProperties").Exists())
 	assert.False(t, gjson.GetBytes(closed, "response_format.json_schema.additionalProperties").Exists())
-	assert.True(t, gjson.GetBytes(closed, "response_format.json_schema.schema.additionalProperties").Exists())
-	assert.False(t, gjson.GetBytes(closed, "response_format.json_schema.schema.additionalProperties").Bool())
+	assertAdditionalPropertiesFalse(t, closed, "response_format.json_schema.schema.additionalProperties")
 	assert.False(t, gjson.GetBytes(closed, "response_format.json_schema.schema.properties.ok.additionalProperties").Exists())
-	assert.False(t, gjson.GetBytes(closed, "response_format.json_schema.schema.properties.detail.additionalProperties").Bool())
+	assertAdditionalPropertiesFalse(t, closed, "response_format.json_schema.schema.properties.detail.additionalProperties")
 	assert.False(t, gjson.GetBytes(closed, "response_format.json_schema.schema.properties.tags.additionalProperties").Exists())
-	assert.False(t, gjson.GetBytes(closed, "response_format.json_schema.schema.properties.tags.items.additionalProperties").Bool())
-	assert.False(t, gjson.GetBytes(closed, "response_format.json_schema.schema.$defs.note.additionalProperties").Bool())
+	assertAdditionalPropertiesFalse(t, closed, "response_format.json_schema.schema.properties.tags.items.additionalProperties")
+	assertAdditionalPropertiesFalse(t, closed, "response_format.json_schema.schema.$defs.note.additionalProperties")
 
 	_, again := closeAdditionalPropertiesInBody(closed)
 	assert.False(t, again)
@@ -1276,15 +1282,16 @@ func TestCloseAdditionalPropertiesInBody(t *testing.T) {
 	assert.Equal(t, "hi", gjson.GetBytes(closedResponses, "input").String())
 	assert.Equal(t, "decision", gjson.GetBytes(closedResponses, "text.format.name").String())
 	assert.False(t, gjson.GetBytes(closedResponses, "text.format.additionalProperties").Exists())
-	assert.False(t, gjson.GetBytes(closedResponses, "text.format.schema.additionalProperties").Bool())
+	assertAdditionalPropertiesFalse(t, closedResponses, "text.format.schema.additionalProperties")
 	assert.False(t, gjson.GetBytes(closedResponses, "text.format.schema.properties.ok.additionalProperties").Exists())
 
 	withPropertiesField := []byte(`{"model":"gpt-4o","response_format":{"type":"json_schema","json_schema":{"name":"cfg","strict":true,"schema":{"type":"object","properties":{"properties":{"type":"string"},"meta":{"type":"object","properties":{"k":{"type":"string"}},"examples":[{"type":"object","properties":{"k":{"type":"string"}}}]}}}}}}`)
 	closedPropsField, ok := closeAdditionalPropertiesInBody(withPropertiesField)
 	require.True(t, ok)
-	assert.False(t, gjson.GetBytes(closedPropsField, "response_format.json_schema.schema.additionalProperties").Bool())
+	assertAdditionalPropertiesFalse(t, closedPropsField, "response_format.json_schema.schema.additionalProperties")
 	assert.False(t, gjson.GetBytes(closedPropsField, "response_format.json_schema.schema.properties.additionalProperties").Exists())
-	assert.False(t, gjson.GetBytes(closedPropsField, "response_format.json_schema.schema.properties.meta.additionalProperties").Bool())
+	assertAdditionalPropertiesFalse(t, closedPropsField, "response_format.json_schema.schema.properties.meta.additionalProperties")
+	assert.False(t, gjson.GetBytes(closedPropsField, "response_format.json_schema.schema.properties.properties.additionalProperties").Exists())
 	assert.False(t, gjson.GetBytes(closedPropsField, "response_format.json_schema.schema.properties.meta.examples.0.additionalProperties").Exists())
 }
 
@@ -1313,8 +1320,8 @@ func TestTextHelperRetriesAzureChatAfterClosingAdditionalProperties(t *testing.T
 		}
 		require.Equal(t, int32(2), attempt)
 		assert.Equal(t, "decision", gjson.GetBytes(bodyBytes, "text.format.name").String())
-		assert.False(t, gjson.GetBytes(bodyBytes, "text.format.schema.additionalProperties").Bool())
-		assert.False(t, gjson.GetBytes(bodyBytes, "text.format.schema.properties.detail.additionalProperties").Bool())
+		assertAdditionalPropertiesFalse(t, bodyBytes, "text.format.schema.additionalProperties")
+		assertAdditionalPropertiesFalse(t, bodyBytes, "text.format.schema.properties.detail.additionalProperties")
 		assert.False(t, gjson.GetBytes(bodyBytes, "text.format.schema.properties.ok.additionalProperties").Exists())
 		assert.Equal(t, "hi", gjson.GetBytes(bodyBytes, "input.0.content").String())
 
@@ -1368,8 +1375,8 @@ func TestTextHelperRetriesAzureChatAfterClosingAdditionalProperties(t *testing.T
 	require.Nil(t, apiErr)
 	assert.Equal(t, int32(2), atomic.LoadInt32(&requestCount))
 	assert.Equal(t, http.StatusOK, recorder.Code)
-	assert.False(t, gjson.GetBytes(req.ResponseFormat.JsonSchema, "schema.additionalProperties").Bool())
-	assert.False(t, gjson.GetBytes(req.ResponseFormat.JsonSchema, "schema.properties.detail.additionalProperties").Bool())
+	assertAdditionalPropertiesFalse(t, req.ResponseFormat.JsonSchema, "schema.additionalProperties")
+	assertAdditionalPropertiesFalse(t, req.ResponseFormat.JsonSchema, "schema.properties.detail.additionalProperties")
 }
 
 func TestTextHelperRetriesChatAfterClosingAdditionalProperties(t *testing.T) {
@@ -1398,8 +1405,8 @@ func TestTextHelperRetriesChatAfterClosingAdditionalProperties(t *testing.T) {
 		require.Equal(t, int32(2), attempt)
 		assert.Equal(t, "hello", gjson.GetBytes(bodyBytes, "messages.0.content").String())
 		assert.Equal(t, "decision", gjson.GetBytes(bodyBytes, "response_format.json_schema.name").String())
-		assert.False(t, gjson.GetBytes(bodyBytes, "response_format.json_schema.schema.additionalProperties").Bool())
-		assert.False(t, gjson.GetBytes(bodyBytes, "response_format.json_schema.schema.properties.detail.additionalProperties").Bool())
+		assertAdditionalPropertiesFalse(t, bodyBytes, "response_format.json_schema.schema.additionalProperties")
+		assertAdditionalPropertiesFalse(t, bodyBytes, "response_format.json_schema.schema.properties.detail.additionalProperties")
 		assert.False(t, gjson.GetBytes(bodyBytes, "response_format.json_schema.additionalProperties").Exists())
 
 		w.Header().Set("Content-Type", "application/json")
@@ -1442,7 +1449,7 @@ func TestTextHelperRetriesChatAfterClosingAdditionalProperties(t *testing.T) {
 	require.Nil(t, apiErr)
 	assert.Equal(t, int32(2), atomic.LoadInt32(&requestCount))
 	assert.Equal(t, http.StatusOK, recorder.Code)
-	assert.False(t, gjson.GetBytes(req.ResponseFormat.JsonSchema, "schema.additionalProperties").Bool())
+	assertAdditionalPropertiesFalse(t, req.ResponseFormat.JsonSchema, "schema.additionalProperties")
 }
 
 func TestResponsesHelperRetriesAfterClosingAdditionalProperties(t *testing.T) {
@@ -1467,8 +1474,8 @@ func TestResponsesHelperRetriesAfterClosingAdditionalProperties(t *testing.T) {
 			return
 		}
 		require.Equal(t, int32(2), attempt)
-		assert.False(t, gjson.GetBytes(bodyBytes, "text.format.schema.additionalProperties").Bool())
-		assert.False(t, gjson.GetBytes(bodyBytes, "text.format.schema.properties.detail.additionalProperties").Bool())
+		assertAdditionalPropertiesFalse(t, bodyBytes, "text.format.schema.additionalProperties")
+		assertAdditionalPropertiesFalse(t, bodyBytes, "text.format.schema.properties.detail.additionalProperties")
 		assert.Equal(t, "hi", gjson.GetBytes(bodyBytes, "input.0.content.0.text").String())
 
 		w.Header().Set("Content-Type", "application/json")
@@ -1528,8 +1535,8 @@ func TestResponsesHelperRetriesAfterClosingAdditionalProperties(t *testing.T) {
 	require.Nil(t, apiErr)
 	assert.Equal(t, int32(2), atomic.LoadInt32(&requestCount))
 	assert.Equal(t, http.StatusOK, recorder.Code)
-	assert.False(t, gjson.GetBytes(req.Text, "format.schema.additionalProperties").Bool())
-	assert.False(t, gjson.GetBytes(req.Text, "format.schema.properties.detail.additionalProperties").Bool())
+	assertAdditionalPropertiesFalse(t, req.Text, "format.schema.additionalProperties")
+	assertAdditionalPropertiesFalse(t, req.Text, "format.schema.properties.detail.additionalProperties")
 }
 
 func TestTextHelperKeepsEarlierEnableThinkingRemovalWhenRetryingAdditionalProperties(t *testing.T) {
@@ -1562,7 +1569,7 @@ func TestTextHelperKeepsEarlierEnableThinkingRemovalWhenRetryingAdditionalProper
 		default:
 			require.Equal(t, int32(3), attempt)
 			assert.False(t, gjson.GetBytes(bodyBytes, "enable_thinking").Exists())
-			assert.False(t, gjson.GetBytes(bodyBytes, "response_format.json_schema.schema.additionalProperties").Bool())
+			assertAdditionalPropertiesFalse(t, bodyBytes, "response_format.json_schema.schema.additionalProperties")
 			w.Header().Set("Content-Type", "application/json")
 			w.WriteHeader(http.StatusOK)
 			_, _ = w.Write([]byte(`{
@@ -1606,5 +1613,96 @@ func TestTextHelperKeepsEarlierEnableThinkingRemovalWhenRetryingAdditionalProper
 	assert.Equal(t, int32(3), atomic.LoadInt32(&requestCount))
 	assert.Equal(t, http.StatusOK, recorder.Code)
 	assert.Nil(t, req.EnableThinking)
-	assert.False(t, gjson.GetBytes(req.ResponseFormat.JsonSchema, "schema.additionalProperties").Bool())
+	assertAdditionalPropertiesFalse(t, req.ResponseFormat.JsonSchema, "schema.additionalProperties")
+}
+
+func TestTextHelperKeepsEarlierEnableThinkingRemovalWhenRetryingAzureAdditionalProperties(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	prevLogConsume := common.LogConsumeEnabled
+	common.LogConsumeEnabled = false
+	t.Cleanup(func() {
+		common.LogConsumeEnabled = prevLogConsume
+	})
+
+	var requestCount int32
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		bodyBytes, err := io.ReadAll(r.Body)
+		require.NoError(t, err)
+
+		attempt := atomic.AddInt32(&requestCount, 1)
+		assert.Contains(t, r.URL.Path, "/responses")
+		switch attempt {
+		case 1:
+			assert.True(t, gjson.GetBytes(bodyBytes, "enable_thinking").Exists())
+			assert.Equal(t, "decision", gjson.GetBytes(bodyBytes, "text.format.name").String())
+			assert.False(t, gjson.GetBytes(bodyBytes, "text.format.schema.additionalProperties").Exists())
+			w.Header().Set("Content-Type", "application/json")
+			w.WriteHeader(http.StatusBadRequest)
+			_, _ = w.Write([]byte(`{"error":{"message":"Unknown parameter: 'enable_thinking'.","type":"invalid_request_error","param":"enable_thinking","code":"unknown_parameter"}}`))
+		case 2:
+			assert.False(t, gjson.GetBytes(bodyBytes, "enable_thinking").Exists())
+			assert.False(t, gjson.GetBytes(bodyBytes, "text.format.schema.additionalProperties").Exists())
+			assert.Equal(t, "hi", gjson.GetBytes(bodyBytes, "input.0.content").String())
+			w.Header().Set("Content-Type", "application/json")
+			w.WriteHeader(http.StatusBadRequest)
+			_, _ = w.Write([]byte(`{"error":{"message":"Invalid schema for response_format 'decision': In context=(), 'additionalProperties' is required to be supplied and to be false.","type":"invalid_request_error","code":"invalid_json_schema"}}`))
+		default:
+			require.Equal(t, int32(3), attempt)
+			assert.False(t, gjson.GetBytes(bodyBytes, "enable_thinking").Exists())
+			assertAdditionalPropertiesFalse(t, bodyBytes, "text.format.schema.additionalProperties")
+			assertAdditionalPropertiesFalse(t, bodyBytes, "text.format.schema.properties.detail.additionalProperties")
+			w.Header().Set("Content-Type", "application/json")
+			w.WriteHeader(http.StatusOK)
+			_, _ = w.Write([]byte(`{
+				"id": "resp_ok",
+				"object": "response",
+				"status": "completed",
+				"model": "gpt-6.1-sol",
+				"output": [
+					{
+						"type": "message",
+						"id": "msg_1",
+						"status": "completed",
+						"role": "assistant",
+						"content": [{"type": "output_text", "text": ""}]
+					}
+				],
+				"usage": {"input_tokens": 0, "output_tokens": 0, "total_tokens": 0}
+			}`))
+		}
+	}))
+	defer upstream.Close()
+
+	recorder := httptest.NewRecorder()
+	c, _ := gin.CreateTestContext(recorder)
+	c.Request = httptest.NewRequest(http.MethodPost, "/v1/chat/completions", nil)
+	c.Request.Header.Set("Content-Type", "application/json")
+	common.SetContextKey(c, constant.ContextKeyChannelType, constant.ChannelTypeAzure)
+	common.SetContextKey(c, constant.ContextKeyChannelBaseUrl, upstream.URL)
+	common.SetContextKey(c, constant.ContextKeyOriginalModel, "gpt-6.1-sol")
+
+	req := &dto.GeneralOpenAIRequest{
+		Model:          "gpt-6.1-sol",
+		EnableThinking: json.RawMessage("true"),
+		ResponseFormat: &dto.ResponseFormat{
+			Type:       "json_schema",
+			JsonSchema: json.RawMessage(decisionJSONSchema),
+		},
+		Messages: []dto.Message{{Role: "user", Content: "hi"}},
+	}
+	info := &relaycommon.RelayInfo{
+		RelayMode:       relayconstant.RelayModeChatCompletions,
+		RelayFormat:     types.RelayFormatOpenAI,
+		OriginModelName: "gpt-6.1-sol",
+		RequestURLPath:  "/v1/chat/completions",
+		Request:         req,
+	}
+	info.PriceData.UsePrice = true
+
+	apiErr := TextHelper(c, info)
+	require.Nil(t, apiErr)
+	assert.Equal(t, int32(3), atomic.LoadInt32(&requestCount))
+	assert.Equal(t, http.StatusOK, recorder.Code)
+	assert.Nil(t, req.EnableThinking)
+	assertAdditionalPropertiesFalse(t, req.ResponseFormat.JsonSchema, "schema.additionalProperties")
 }
