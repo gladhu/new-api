@@ -76,12 +76,21 @@ export async function getCumulativeQuota(params: {
   end_timestamp: number
   username?: string
   model_name?: string
+  daily?: boolean
 }) {
   const res = await api.get<{
     success: boolean
     message?: string
     data?: CumulativeQuotaData
-  }>('/api/data/cumulative', { params })
+  }>('/api/data/cumulative', {
+    params: {
+      start_timestamp: params.start_timestamp,
+      end_timestamp: params.end_timestamp,
+      ...(params.username ? { username: params.username } : {}),
+      ...(params.model_name ? { model_name: params.model_name } : {}),
+      ...(params.daily ? { daily: 1 } : {}),
+    },
+  })
   if (!res.data.success || !res.data.data) {
     throw new Error(res.data.message || 'Failed to load cumulative consumption')
   }

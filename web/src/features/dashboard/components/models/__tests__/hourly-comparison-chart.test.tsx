@@ -327,4 +327,93 @@ describe('hourly comparison chart controls', () => {
     expect(await screen.findByText('Failed to load call trend')).toBeVisible()
     expect(screen.queryByRole('tab')).not.toBeInTheDocument()
   })
+
+  test('does not add a daily tab to the quota chart', () => {
+    signInAsAdmin()
+    getCumulativeQuota.mockResolvedValue({
+      models: rankedModels({}),
+      points: [],
+    })
+
+    renderChart(undefined, 'quota')
+
+    expect(screen.queryByRole('tab', { name: 'By day' })).not.toBeInTheDocument()
+    expect(
+      screen.getByRole('button', { name: 'Compare another day' })
+    ).toBeVisible()
+  })
+
+  test('shows daily token totals for a selected period and keeps the model list', async () => {
+    const user = userEvent.setup()
+    signInAsAdmin()
+    getCumulativeQuota.mockResolvedValue({
+      models: rankedModels({ tokens: ['gpt-4o'] }),
+      points: [],
+    })
+
+    renderChart(undefined, 'tokens')
+
+    expect(screen.getByRole('tab', { name: 'By hour' })).toHaveAttribute(
+      'aria-selected',
+      'true'
+    )
+    expect(
+      screen.getByRole('button', { name: 'Compare another day' })
+    ).toBeVisible()
+
+    await user.click(screen.getByRole('tab', { name: 'By day' }))
+
+    expect(screen.getByRole('tab', { name: 'By day' })).toHaveAttribute(
+      'aria-selected',
+      'true'
+    )
+    expect(
+      screen.queryByRole('button', { name: 'Compare another day' })
+    ).not.toBeInTheDocument()
+    expect(screen.getByRole('button', { name: 'Date Range' })).toBeVisible()
+    expect(
+      screen.getByText('Daily token usage over the selected period')
+    ).toBeVisible()
+    await waitFor(() => {
+      expect(getCumulativeQuota).toHaveBeenCalledWith(
+        expect.objectContaining({ daily: true })
+      )
+    })
+    const dailyCall = getCumulativeQuota.mock.calls.find((call) => {
+      const params = call[0] as { daily?: boolean }
+      return params.daily === true
+    })
+    const params = dailyCall?.[0] as {
+      daily?: boolean
+      model_name?: string
+      start_timestamp: number
+      end_timestamp: number
+    }
+    expect(params).not.toHaveProperty('model_name')
+    const span = params.end_timestamp - params.start_timestamp
+    expect(span).toBeGreaterThan(6 * 24 * 60 * 60)
+    expect(span).toBeLessThan(8 * 24 * 60 * 60)
+    expect(screen.getByRole('combobox')).toHaveValue('All models')
+
+    await user.click(screen.getByRole('combobox'))
+    await user.click(await screen.findByRole('option', { name: 'gpt-4o' }))
+    await waitFor(() => {
+      expect(getCumulativeQuota).toHaveBeenCalledWith(
+        expect.objectContaining({ daily: true, model_name: 'gpt-4o' })
+      )
+    })
+
+    const dailyCalls = () =>
+      getCumulativeQuota.mock.calls.filter((call) => {
+        const next = call[0] as { daily?: boolean }
+        return next.daily === true
+      })
+    const beforeMetricChange = dailyCalls().length
+    await user.click(screen.getByRole('tab', { name: 'Output tokens' }))
+    expect(screen.getByRole('tab', { name: 'Output tokens' })).toHaveAttribute(
+      'aria-selected',
+      'true'
+    )
+    expect(dailyCalls()).toHaveLength(beforeMetricChange)
+  })
 })

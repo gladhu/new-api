@@ -1,6 +1,7 @@
 package controller
 
 import (
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"testing"
@@ -49,6 +50,44 @@ func TestGetCumulativeQuotaRejectsASpanBeyondOneMonth(t *testing.T) {
 	payload := decodeCumulativeQuotaBody(t, recorder)
 	require.False(t, payload.Success)
 	require.Equal(t, "时间跨度不能超过 1 个月", payload.Message)
+}
+
+func TestGetCumulativeQuotaAllowsADailySpanBeyondOneMonth(t *testing.T) {
+	setupCumulativeControllerTestDB(t)
+
+	recorder := httptest.NewRecorder()
+	ctx, _ := gin.CreateTestContext(recorder)
+	end := int64(1 + 40*24*60*60)
+	ctx.Request = httptest.NewRequest(
+		http.MethodGet,
+		fmt.Sprintf("/api/data/cumulative?start_timestamp=1&end_timestamp=%d&daily=1", end),
+		nil,
+	)
+
+	GetCumulativeQuota(ctx)
+
+	payload := decodeCumulativeQuotaBody(t, recorder)
+	require.True(t, payload.Success, payload.Message)
+	require.NotEmpty(t, payload.Data.Points)
+}
+
+func TestGetCumulativeQuotaRejectsADailySpanBeyond366Days(t *testing.T) {
+	setupCumulativeControllerTestDB(t)
+
+	recorder := httptest.NewRecorder()
+	ctx, _ := gin.CreateTestContext(recorder)
+	end := int64(1 + 366*24*60*60 + 2*60*60 + 1)
+	ctx.Request = httptest.NewRequest(
+		http.MethodGet,
+		fmt.Sprintf("/api/data/cumulative?start_timestamp=1&end_timestamp=%d&daily=1", end),
+		nil,
+	)
+
+	GetCumulativeQuota(ctx)
+
+	payload := decodeCumulativeQuotaBody(t, recorder)
+	require.False(t, payload.Success)
+	require.Equal(t, "时间跨度不能超过 366 天", payload.Message)
 }
 
 func TestGetCumulativeQuotaFiltersByUsername(t *testing.T) {

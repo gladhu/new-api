@@ -22,6 +22,9 @@ import { getEndOfDay, getStartOfDay } from '@/lib/time'
 
 export const CUMULATIVE_COMPARE_LOOKBACK_DAYS = 30
 
+// A daily token chart can cover a year. 366 inclusive days still fits a leap year.
+export const DAILY_TOKEN_LOOKBACK_DAYS = 365
+
 const HOURS_IN_DAY = 24
 const TOKENS_PER_HUNDRED_MILLION = 100_000_000
 
@@ -101,6 +104,33 @@ export function getCumulativeQueryRange(now: Date): {
   return {
     start_timestamp: Math.floor(start.getTime() / 1000),
     end_timestamp: Math.floor(end.getTime() / 1000),
+  }
+}
+
+export function isSelectableDailyTokenDay(date: Date, now: Date): boolean {
+  const day = getStartOfDay(date).getTime()
+  const today = getStartOfDay(now).getTime()
+  const min = new Date(today)
+  min.setDate(min.getDate() - DAILY_TOKEN_LOOKBACK_DAYS)
+  return day >= min.getTime() && day <= today
+}
+
+export function defaultDailyTokenPeriod(now: Date): { start: Date; end: Date } {
+  const end = getStartOfDay(now)
+  return { start: shiftLocalDays(end, -6), end }
+}
+
+export function dailyTokenSpan(
+  start: Date,
+  end: Date
+): { start_timestamp: number; end_timestamp: number } {
+  const from = getStartOfDay(start)
+  const to = getStartOfDay(end)
+  const first = from.getTime() <= to.getTime() ? from : to
+  const last = from.getTime() <= to.getTime() ? to : from
+  return {
+    start_timestamp: Math.floor(first.getTime() / 1000),
+    end_timestamp: Math.floor(getEndOfDay(last).getTime() / 1000),
   }
 }
 
@@ -213,6 +243,48 @@ export function buildCumulativeConsumptionSeries(input: {
   }
 
   return series
+}
+
+export interface DailyTokenPoint {
+  hour: string
+  hourIndex: number
+  series: string
+  value: number
+}
+
+// buildDailyTokenSeries is one point per local day. Days with no usage stay at zero
+// so the line shows the whole selected period. The loop stops at a year so a bad
+// range cannot hang the page.
+export function buildDailyTokenSeries(input: {
+  points: HourlyQuotaPoint[]
+  metric: HourlyMetric
+  start: Date
+  end: Date
+  series: string
+}): DailyTokenPoint[] {
+  const totals = new Map<string, number>()
+  for (const row of input.points) {
+    if (!Number.isFinite(row.created_at)) continue
+    const value = getHourlyMetricValue(row, input.metric)
+    const key = localDayKey(new Date(row.created_at * 1000))
+    totals.set(key, (totals.get(key) ?? 0) + (Number.isFinite(value) ? value : 0))
+  }
+
+  const from = getStartOfDay(input.start)
+  const to = getStartOfDay(input.end)
+  const cursor = from.getTime() <= to.getTime() ? new Date(from) : new Date(to)
+  const lastTime = Math.max(from.getTime(), to.getTime())
+  const points: DailyTokenPoint[] = []
+  while (cursor.getTime() <= lastTime && points.length < 370) {
+    points.push({
+      hour: formatCumulativeDayLabel(cursor),
+      hourIndex: points.length,
+      series: input.series,
+      value: totals.get(localDayKey(cursor)) ?? 0,
+    })
+    cursor.setDate(cursor.getDate() + 1)
+  }
+  return points
 }
 
 interface ChartTooltipDatum {

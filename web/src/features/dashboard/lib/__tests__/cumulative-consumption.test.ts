@@ -21,9 +21,14 @@ import { describe, expect, test } from 'vitest'
 import {
   buildCumulativeConsumptionSeries,
   buildCumulativeConsumptionSpec,
+  buildDailyTokenSeries,
   buildHourlyUnitCostSeries,
+  dailyTokenSpan,
+  defaultDailyTokenPeriod,
+  formatCumulativeDayLabel,
   getCumulativeQueryRange,
   isSelectableCompareDay,
+  isSelectableDailyTokenDay,
   quotaPerHundredMillionTokens,
 } from '@/features/dashboard/lib/cumulative-consumption'
 
@@ -335,6 +340,110 @@ describe('hourly cost per 100 million tokens', () => {
     expect(compare[1]?.value).toBe(quotaPerHundredMillionTokens(5, 50))
     expect(series.averages.find((item) => item.kind === 'compare')?.value).toBe(
       quotaPerHundredMillionTokens(5, 50)
+    )
+  })
+})
+
+describe('daily token usage', () => {
+  test('sums each local day and leaves days with no usage at zero', () => {
+    const series = buildDailyTokenSeries({
+      start: new Date(2026, 9, 27, 18, 0, 0),
+      end: new Date(2026, 9, 29, 2, 0, 0),
+      metric: 'tokens',
+      series: 'All models',
+      points: [
+        {
+          created_at: unix(new Date(2026, 9, 27, 1, 0, 0)),
+          quota: 0,
+          token_used: 10,
+          prompt_tokens: 4,
+          completion_tokens: 6,
+        },
+        {
+          created_at: unix(new Date(2026, 9, 27, 23, 0, 0)),
+          quota: 0,
+          token_used: 5,
+          prompt_tokens: 1,
+          completion_tokens: 4,
+        },
+        {
+          created_at: unix(new Date(2026, 9, 29, 8, 0, 0)),
+          quota: 0,
+          token_used: 7,
+          prompt_tokens: 7,
+          completion_tokens: 0,
+        },
+        {
+          created_at: unix(new Date(2026, 9, 26, 12, 0, 0)),
+          quota: 0,
+          token_used: 99,
+        },
+        { created_at: Number.NaN, quota: 0, token_used: 3 },
+      ],
+    })
+
+    expect(series).toEqual([
+      { hour: '2026-10-27', hourIndex: 0, series: 'All models', value: 15 },
+      { hour: '2026-10-28', hourIndex: 1, series: 'All models', value: 0 },
+      { hour: '2026-10-29', hourIndex: 2, series: 'All models', value: 7 },
+    ])
+  })
+
+  test('uses input or output tokens when that metric is selected', () => {
+    const day = new Date(2026, 9, 29)
+    const points = [
+      {
+        created_at: unix(new Date(2026, 9, 29, 3, 0, 0)),
+        quota: 0,
+        token_used: 10,
+        prompt_tokens: 3,
+        completion_tokens: 7,
+      },
+    ]
+
+    expect(
+      buildDailyTokenSeries({
+        points,
+        metric: 'inputTokens',
+        start: day,
+        end: day,
+        series: 'gpt',
+      })[0]?.value
+    ).toBe(3)
+    expect(
+      buildDailyTokenSeries({
+        points,
+        metric: 'outputTokens',
+        start: day,
+        end: day,
+        series: 'gpt',
+      })[0]?.value
+    ).toBe(7)
+  })
+
+  test('defaults to the last seven days and rejects days outside the past year', () => {
+    const now = new Date(2026, 9, 29, 15, 0, 0)
+    const period = defaultDailyTokenPeriod(now)
+
+    expect(formatCumulativeDayLabel(period.start)).toBe('2026-10-23')
+    expect(formatCumulativeDayLabel(period.end)).toBe('2026-10-29')
+    expect(isSelectableDailyTokenDay(new Date(2026, 9, 29), now)).toBe(true)
+    expect(isSelectableDailyTokenDay(new Date(2026, 9, 30), now)).toBe(false)
+    expect(isSelectableDailyTokenDay(new Date(2025, 9, 29), now)).toBe(true)
+    expect(isSelectableDailyTokenDay(new Date(2025, 9, 28), now)).toBe(false)
+  })
+
+  test('spans from the start of the first day through the end of the last day', () => {
+    const span = dailyTokenSpan(
+      new Date(2026, 9, 29, 15, 0, 0),
+      new Date(2026, 9, 27, 1, 0, 0)
+    )
+
+    expect(span.start_timestamp).toBe(
+      Math.floor(new Date(2026, 9, 27, 0, 0, 0, 0).getTime() / 1000)
+    )
+    expect(span.end_timestamp).toBe(
+      Math.floor(new Date(2026, 9, 29, 23, 59, 59, 999).getTime() / 1000)
     )
   })
 })

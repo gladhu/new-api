@@ -134,13 +134,22 @@ func GetUserFlowQuotaDates(c *gin.Context) {
 
 const maxCumulativeQuotaSpanSeconds int64 = 32 * 24 * 60 * 60
 
+// Daily token charts can cover a year. Two extra hours keep a range that crosses daylight saving inside the limit.
+const maxCumulativeDailySpanSeconds int64 = 366*24*60*60 + 2*60*60
+
 func respondCumulativeQuota(c *gin.Context, userID int, username string) {
 	startTimestamp, endTimestamp, ok := parseFlowQuotaTimeRange(c)
 	if !ok {
 		return
 	}
-	if endTimestamp-startTimestamp > maxCumulativeQuotaSpanSeconds {
-		common.ApiErrorMsg(c, "时间跨度不能超过 1 个月")
+	limit := maxCumulativeQuotaSpanSeconds
+	message := "时间跨度不能超过 1 个月"
+	if c.Query("daily") == "1" {
+		limit = maxCumulativeDailySpanSeconds
+		message = "时间跨度不能超过 366 天"
+	}
+	if endTimestamp-startTimestamp > limit {
+		common.ApiErrorMsg(c, message)
 		return
 	}
 	data, err := model.GetCumulativeQuotaData(

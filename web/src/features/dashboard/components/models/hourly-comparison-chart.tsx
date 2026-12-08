@@ -29,7 +29,7 @@ import {
 import { useEffect, useMemo, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 
-import { DatePicker } from '@/components/date-picker'
+import { DatePicker, DateRangePicker } from '@/components/date-picker'
 import { Button } from '@/components/ui/button'
 import { Combobox } from '@/components/ui/combobox'
 import { IconBadge } from '@/components/ui/icon-badge'
@@ -40,11 +40,16 @@ import { getCumulativeQuota } from '@/features/dashboard/api'
 import {
   buildCumulativeConsumptionSeries,
   buildCumulativeConsumptionSpec,
+  buildDailyTokenSeries,
   buildHourlyUnitCostSeries,
+  DAILY_TOKEN_LOOKBACK_DAYS,
+  dailyTokenSpan,
+  defaultDailyTokenPeriod,
   formatCumulativeDayLabel,
   getCumulativeCompareBounds,
   getCumulativeQueryRange,
   isSelectableCompareDay,
+  isSelectableDailyTokenDay,
   type HourlyMetric,
 } from '@/features/dashboard/lib/cumulative-consumption'
 import type { CumulativeModelRanks } from '@/features/dashboard/types'
@@ -139,15 +144,24 @@ export function HourlyComparisonChart(props: HourlyComparisonChartProps) {
   const isAdmin = Boolean(userRole && userRole >= ROLE.ADMIN)
   const [selectedModel, setSelectedModel] = useState('')
   const [compareDate, setCompareDate] = useState<Date | undefined>(undefined)
+  const [tokenView, setTokenView] = useState<'hourly' | 'daily'>('hourly')
+  const [periodRange, setPeriodRange] = useState(() =>
+    defaultDailyTokenPeriod(new Date())
+  )
   const [metric, setMetric] = useState<HourlyMetric>(
     config.metrics[0]?.value ?? 'quota'
   )
+  const showDaily = props.kind === 'tokens' && tokenView === 'daily'
 
   const username = isAdmin ? props.username?.trim() : undefined
   const range = getCumulativeQueryRange(new Date())
   const compareBounds = getCumulativeCompareBounds(new Date())
+  const periodSpan = dailyTokenSpan(periodRange.start, periodRange.end)
+  const dailyMax = getStartOfDay(new Date())
+  const dailyMin = new Date(dailyMax)
+  dailyMin.setDate(dailyMin.getDate() - DAILY_TOKEN_LOOKBACK_DAYS)
 
-  const query = useQuery({
+  const hourlyQuery = useQuery({
     queryKey: [
       'dashboard',
       'hourly-usage',
@@ -164,11 +178,34 @@ export function HourlyComparisonChart(props: HourlyComparisonChartProps) {
         ...(username ? { username } : {}),
         ...(selectedModel ? { model_name: selectedModel } : {}),
       }),
-    enabled: isAdmin,
+    enabled: isAdmin && !showDaily,
     staleTime: 60 * 1000,
     refetchInterval: 60 * 1000,
     retry: false,
   })
+  const dailyQuery = useQuery({
+    queryKey: [
+      'dashboard',
+      'daily-token-usage',
+      isAdmin,
+      username ?? '',
+      selectedModel,
+      periodSpan.start_timestamp,
+      periodSpan.end_timestamp,
+    ],
+    queryFn: () =>
+      getCumulativeQuota({
+        ...periodSpan,
+        daily: true,
+        ...(username ? { username } : {}),
+        ...(selectedModel ? { model_name: selectedModel } : {}),
+      }),
+    enabled: isAdmin && showDaily,
+    staleTime: 60 * 1000,
+    refetchInterval: 60 * 1000,
+    retry: false,
+  })
+  const query = showDaily ? dailyQuery : hourlyQuery
 
   const [rankedModels, setRankedModels] = useState<string[]>([])
   useEffect(() => {
@@ -218,7 +255,7 @@ export function HourlyComparisonChart(props: HourlyComparisonChartProps) {
     query.isSuccess,
   ])
   const series = useMemo(() => {
-    if (!query.isSuccess || isUnitCost) return []
+    if (!query.isSuccess || isUnitCost || showDaily) return []
     return buildCumulativeConsumptionSeries({
       points: query.data?.points ?? [],
       metric,
@@ -234,14 +271,37 @@ export function HourlyComparisonChart(props: HourlyComparisonChartProps) {
     metric,
     query.data?.points,
     query.isSuccess,
+    showDaily,
   ])
+
+  const dailySeries = useMemo(() => {
+    if (!showDaily || !query.isSuccess) return []
+    return buildDailyTokenSeries({
+      points: query.data?.points ?? [],
+      metric,
+      start: periodRange.start,
+      end: periodRange.end,
+      series: selectedModel || t('All models'),
+    })
+  }, [
+    metric,
+    periodRange.end,
+    periodRange.start,
+    query.data?.points,
+    query.isSuccess,
+    selectedModel,
+    showDaily,
+    t,
+  ])
+  const periodTotal = dailySeries.reduce((sum, point) => sum + point.value, 0)
 
   const todayTotal =
     [...series].reverse().find((point) => point.kind === 'today')?.value ?? 0
-  const chartPoints = useMemo(
-    () => (isUnitCost ? (unitCost?.points ?? []) : series),
-    [isUnitCost, series, unitCost]
-  )
+  const chartPoints = useMemo(() => {
+    if (showDaily) return dailySeries
+    if (isUnitCost) return unitCost?.points ?? []
+    return series
+  }, [dailySeries, isUnitCost, series, showDaily, unitCost])
 
   const spec = useMemo(() => {
     if (!query.isSuccess) return null
@@ -251,11 +311,11 @@ export function HourlyComparisonChart(props: HourlyComparisonChartProps) {
       formatValue: config.formatAxis,
       formatPoint: (point) => {
         if (point.value == null) return t('No data')
-        if (isUnitCost) return config.formatValue(point.value)
+        if (isUnitCost || showDaily) return config.formatValue(point.value)
         return `${config.formatValue(point.value)} (${t('This hour')} ${config.formatValue(point.hourly ?? 0)})`
       },
     })
-  }, [chartPoints, config, isUnitCost, query.isSuccess, resolvedTheme, t])
+  }, [chartPoints, config, isUnitCost, query.isSuccess, resolvedTheme, showDaily, t])
 
   const compareLabel = compareDate
     ? `${t('Compare another day')}: ${formatCumulativeDayLabel(compareDate)}`
@@ -273,7 +333,7 @@ export function HourlyComparisonChart(props: HourlyComparisonChartProps) {
   } else if (themeReady && spec) {
     chartBody = (
       <VChart
-        key={`${metric}-${selectedModel}-${compareDate?.getTime() ?? 'none'}-${resolvedTheme}-${chartPoints.length}`}
+        key={`${tokenView}-${metric}-${selectedModel}-${compareDate?.getTime() ?? 'none'}-${periodRange.start.getTime()}-${periodRange.end.getTime()}-${resolvedTheme}-${chartPoints.length}`}
         spec={{
           ...spec,
           theme: resolvedTheme === 'dark' ? 'dark' : 'light',
@@ -287,9 +347,15 @@ export function HourlyComparisonChart(props: HourlyComparisonChartProps) {
   }
 
   const todaySummary =
-    !isUnitCost && query.isSuccess ? (
+    !showDaily && !isUnitCost && query.isSuccess ? (
       <span className='text-muted-foreground text-xs'>
         {t('Today')} {config.formatValue(todayTotal)}
+      </span>
+    ) : null
+  const periodSummary =
+    showDaily && query.isSuccess ? (
+      <span className='text-muted-foreground text-xs'>
+        {t('Period')} {config.formatValue(periodTotal)}
       </span>
     ) : null
   const averageSummary =
@@ -322,7 +388,7 @@ export function HourlyComparisonChart(props: HourlyComparisonChartProps) {
       <div className='flex w-full flex-col gap-2 border-b px-3 py-2 sm:gap-3 sm:px-5 sm:py-3 lg:flex-row lg:items-center lg:justify-between'>
         {props.embedded ? (
           <div className='flex flex-wrap items-baseline gap-x-2'>
-            {averageSummary ?? todaySummary}
+            {periodSummary ?? averageSummary ?? todaySummary}
           </div>
         ) : (
           <div className='flex min-w-0 items-center gap-2'>
@@ -334,16 +400,31 @@ export function HourlyComparisonChart(props: HourlyComparisonChartProps) {
                 <div id={titleId} className='text-sm font-semibold'>
                   {t(config.titleKey)}
                 </div>
-                {averageSummary ?? todaySummary}
+                {periodSummary ?? averageSummary ?? todaySummary}
               </div>
               <div className='text-muted-foreground text-xs'>
-                {t(config.descriptionKey)}
+                {showDaily
+                  ? t('Daily token usage over the selected period')
+                  : t(config.descriptionKey)}
               </div>
             </div>
           </div>
         )}
 
         <div className='flex w-full flex-col gap-2 sm:flex-row sm:flex-wrap sm:items-center lg:w-auto'>
+          {props.kind === 'tokens' ? (
+            <Tabs
+              value={tokenView}
+              onValueChange={(value) =>
+                setTokenView(value as 'hourly' | 'daily')
+              }
+            >
+              <TabsList>
+                <TabsTrigger value='hourly'>{t('By hour')}</TabsTrigger>
+                <TabsTrigger value='daily'>{t('By day')}</TabsTrigger>
+              </TabsList>
+            </Tabs>
+          ) : null}
           {config.metrics.length > 1 ? (
             <Tabs
               value={metric}
@@ -373,38 +454,56 @@ export function HourlyComparisonChart(props: HourlyComparisonChartProps) {
               className='w-full'
             />
           </div>
-          <div className='flex min-w-0 items-center gap-1 sm:w-[220px]'>
-            <DatePicker
-              selected={compareDate}
-              onSelect={(date) => {
-                if (!date) {
-                  setCompareDate(undefined)
-                  return
-                }
-                if (!isSelectableCompareDay(date, new Date())) return
-                setCompareDate(getStartOfDay(date))
+          {showDaily ? (
+            <DateRangePicker
+              selected={{ from: periodRange.start, to: periodRange.end }}
+              onSelect={(range) => {
+                const now = new Date()
+                if (!isSelectableDailyTokenDay(range.from, now)) return
+                if (!isSelectableDailyTokenDay(range.to, now)) return
+                setPeriodRange({ start: range.from, end: range.to })
               }}
-              placeholder={t('Compare another day')}
-              ariaLabel={compareLabel}
-              disabled={(date) => !isSelectableCompareDay(date, new Date())}
-              defaultMonth={compareDate ?? compareBounds.max}
-              startMonth={compareBounds.min}
-              endMonth={compareBounds.max}
-              className='h-8 w-full min-w-0'
+              ariaLabel={t('Date Range')}
+              disabled={(date) => !isSelectableDailyTokenDay(date, new Date())}
+              defaultMonth={periodRange.end}
+              startMonth={dailyMin}
+              endMonth={dailyMax}
+              className='h-8 w-full min-w-0 sm:w-[220px]'
             />
-            {compareDate ? (
-              <Button
-                type='button'
-                variant='ghost'
-                size='icon'
-                className='size-8 shrink-0'
-                aria-label={t('Clear comparison day')}
-                onClick={() => setCompareDate(undefined)}
-              >
-                <X />
-              </Button>
-            ) : null}
-          </div>
+          ) : (
+            <div className='flex min-w-0 items-center gap-1 sm:w-[220px]'>
+              <DatePicker
+                selected={compareDate}
+                onSelect={(date) => {
+                  if (!date) {
+                    setCompareDate(undefined)
+                    return
+                  }
+                  if (!isSelectableCompareDay(date, new Date())) return
+                  setCompareDate(getStartOfDay(date))
+                }}
+                placeholder={t('Compare another day')}
+                ariaLabel={compareLabel}
+                disabled={(date) => !isSelectableCompareDay(date, new Date())}
+                defaultMonth={compareDate ?? compareBounds.max}
+                startMonth={compareBounds.min}
+                endMonth={compareBounds.max}
+                className='h-8 w-full min-w-0'
+              />
+              {compareDate ? (
+                <Button
+                  type='button'
+                  variant='ghost'
+                  size='icon'
+                  className='size-8 shrink-0'
+                  aria-label={t('Clear comparison day')}
+                  onClick={() => setCompareDate(undefined)}
+                >
+                  <X />
+                </Button>
+              ) : null}
+            </div>
+          )}
         </div>
       </div>
 
