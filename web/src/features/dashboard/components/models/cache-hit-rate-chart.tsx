@@ -402,6 +402,16 @@ export function CacheHitRateChart(props: { username?: string }) {
                   ))}
                 </span>
               ) : null}
+              {mode === 'daily' ? (
+                <span className='text-muted-foreground text-xs'>
+                  {t('Period')}{' '}
+                  {periodQuery.isLoading ? (
+                    <Skeleton className='inline-block h-3 w-12 align-middle' />
+                  ) : (
+                    periodText
+                  )}
+                </span>
+              ) : null}
             </div>
             <div className='text-muted-foreground text-xs'>
               {mode === 'daily'
@@ -488,31 +498,21 @@ export function CacheHitRateChart(props: { username?: string }) {
             </div>
           ) : null}
           {mode === 'daily' ? (
-            <div className='flex min-w-0 items-center gap-2'>
-              <DateRangePicker
-                selected={{ from: periodRange.start, to: periodRange.end }}
-                onSelect={(range) => {
-                  const now = new Date()
-                  if (!isSelectableCacheHitDay(range.from, now)) return
-                  if (!isSelectableCacheHitDay(range.to, now)) return
-                  setPeriodRange({ start: range.from, end: range.to })
-                }}
-                ariaLabel={t('Date Range')}
-                disabled={(date) => !isSelectableCacheHitDay(date, new Date())}
-                defaultMonth={periodRange.end}
-                startMonth={channelMin}
-                endMonth={today}
-                className='h-8 w-full min-w-0 sm:w-[220px]'
-              />
-              <span className='text-muted-foreground shrink-0 text-xs'>
-                {t('Period')}{' '}
-                {periodQuery.isLoading ? (
-                  <Skeleton className='inline-block h-3 w-12 align-middle' />
-                ) : (
-                  periodText
-                )}
-              </span>
-            </div>
+            <DateRangePicker
+              selected={{ from: periodRange.start, to: periodRange.end }}
+              onSelect={(range) => {
+                const now = new Date()
+                if (!isSelectableCacheHitDay(range.from, now)) return
+                if (!isSelectableCacheHitDay(range.to, now)) return
+                setPeriodRange({ start: range.from, end: range.to })
+              }}
+              ariaLabel={t('Date Range')}
+              disabled={(date) => !isSelectableCacheHitDay(date, new Date())}
+              defaultMonth={periodRange.end}
+              startMonth={channelMin}
+              endMonth={today}
+              className='h-8 w-full min-w-0 sm:w-[220px]'
+            />
           ) : null}
         </div>
       </div>

@@ -191,4 +191,38 @@ describe('cache hit rate chart', () => {
       expect(dailyValues.slice(0, 6).every((point) => point.value == null)).toBe(true)
     })
   })
+
+  test('shows the selected period rate beside the title instead of the date range', async () => {
+    const user = userEvent.setup()
+    useAuthStore.getState().auth.setUser({
+      id: 1,
+      username: 'root',
+      role: 10,
+    })
+    getCacheHitModels.mockResolvedValue([
+      { model_name: 'gpt-a', prompt_tokens: 100 },
+    ])
+    getCacheHitRate.mockResolvedValue({
+      points: [
+        {
+          created_at: Math.floor(Date.now() / 1000),
+          cache_read_tokens: 25,
+          prompt_tokens: 100,
+        },
+      ],
+    })
+
+    renderChart()
+    await user.click(await screen.findByRole('tab', { name: 'By day' }))
+
+    const titleRow = screen.getByText('Cache hit rate').parentElement
+    expect(titleRow).toHaveTextContent(/Period\s+25\.00%/)
+
+    const rangeButton = screen.getByRole('button', { name: 'Date Range' })
+    let shared: HTMLElement | null = screen.getByText(/Period/)
+    while (shared && !shared.contains(rangeButton)) {
+      shared = shared.parentElement
+    }
+    expect(shared).toContainElement(screen.getByText('Cache hit rate'))
+  })
 })
