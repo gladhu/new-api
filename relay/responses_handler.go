@@ -805,40 +805,63 @@ func stripEnableThinkingFromBody(body []byte) ([]byte, bool) {
 	return updated, true
 }
 
-// retryWithoutEnableThinking resends the current channel once after removing
-// enable_thinking. Chat completions do not go through ResponsesHelper, so both
-// the direct chat path and the chat-to-responses path call this.
-func retryWithoutEnableThinking(c *gin.Context, info *relaycommon.RelayInfo, storage common.BodyStorage, httpResp *http.Response, apiErr *types.NewAPIError, doRequest func(io.Reader) (any, error)) (*http.Response, *types.NewAPIError, bool) {
-	if storage == nil || httpResp == nil || doRequest == nil || !isUnknownEnableThinkingError(httpResp.StatusCode, apiErr) {
-		return httpResp, apiErr, false
+// retryCompatibleRequest resends the current channel when the upstream rejects
+// optional compatibility fields such as enable_thinking or unclosed object
+// schemas. Updating rawBody in place ensures sequential retries keep earlier
+// patches.
+func retryCompatibleRequest(c *gin.Context, info *relaycommon.RelayInfo, storage common.BodyStorage, httpResp *http.Response, apiErr *types.NewAPIError, doRequest func(io.Reader) (any, error)) (*http.Response, *types.NewAPIError) {
+	if storage == nil || httpResp == nil || doRequest == nil || apiErr == nil {
+		return httpResp, apiErr
 	}
 	rawBody, err := storage.Bytes()
 	if err != nil {
-		return httpResp, apiErr, false
+		return httpResp, apiErr
 	}
-	strippedBody, stripped := stripEnableThinkingFromBody(rawBody)
-	if !stripped {
-		return httpResp, apiErr, false
+	for httpResp != nil && httpResp.StatusCode != http.StatusOK && apiErr != nil {
+		var (
+			patchedBody []byte
+			patched     bool
+			retryReason string
+		)
+		switch {
+		case isUnknownEnableThinkingError(httpResp.StatusCode, apiErr):
+			patchedBody, patched = stripEnableThinkingFromBody(rawBody)
+			if patched {
+				stripEnableThinkingFromRelayRequest(info.Request)
+				retryReason = "rejected enable_thinking, retrying after removing enable_thinking"
+			}
+		case isAdditionalPropertiesRequiredError(httpResp.StatusCode, apiErr):
+			patchedBody, patched = closeAdditionalPropertiesInBody(rawBody)
+			if patched {
+				closeAdditionalPropertiesInRelayRequest(info.Request)
+				retryReason = "rejected json schema without additionalProperties false, retrying after closing object schemas"
+			}
+		}
+		if !patched {
+			break
+		}
+		rawBody = patchedBody
+		retryBody, retryCloser, bodyErr := relaycommon.NewOutboundJSONBody(rawBody)
+		if bodyErr != nil {
+			break
+		}
+		logger.LogInfo(c, fmt.Sprintf("channel #%d %s", info.ChannelId, retryReason))
+		retryResp, retryErr := doRequest(retryBody)
+		_ = retryCloser.Close()
+		if retryErr != nil {
+			return httpResp, types.NewOpenAIError(retryErr, types.ErrorCodeDoRequestFailed, http.StatusInternalServerError)
+		}
+		next, ok := retryResp.(*http.Response)
+		if !ok || next == nil {
+			break
+		}
+		httpResp = next
+		if httpResp.StatusCode == http.StatusOK {
+			return httpResp, nil
+		}
+		apiErr = service.RelayErrorHandler(c.Request.Context(), httpResp, false)
 	}
-	stripEnableThinkingFromRelayRequest(info.Request)
-	logger.LogInfo(c, fmt.Sprintf("channel #%d rejected enable_thinking, retrying after removing enable_thinking", info.ChannelId))
-	retryBody, retryCloser, bodyErr := relaycommon.NewOutboundJSONBody(strippedBody)
-	if bodyErr != nil {
-		return httpResp, apiErr, false
-	}
-	defer retryCloser.Close()
-	retryResp, retryErr := doRequest(retryBody)
-	if retryErr != nil {
-		return httpResp, types.NewOpenAIError(retryErr, types.ErrorCodeDoRequestFailed, http.StatusInternalServerError), true
-	}
-	next, ok := retryResp.(*http.Response)
-	if !ok || next == nil {
-		return httpResp, apiErr, false
-	}
-	if next.StatusCode == http.StatusOK {
-		return next, nil, true
-	}
-	return next, service.RelayErrorHandler(c.Request.Context(), next, false), true
+	return httpResp, apiErr
 }
 
 func isAdditionalPropertiesRequiredError(statusCode int, err *types.NewAPIError) bool {
@@ -852,25 +875,18 @@ func isAdditionalPropertiesRequiredError(statusCode int, err *types.NewAPIError)
 }
 
 // closeAdditionalPropertiesInBody sets additionalProperties false on object
-// schemas inside response_format and text.format. The first request is left
-// unchanged; this runs only after the upstream rejects the schema.
+// schemas inside response_format.json_schema.schema and text.format.schema. The
+// first request is left unchanged; this runs only after the upstream rejects
+// the schema.
 func closeAdditionalPropertiesInBody(body []byte) ([]byte, bool) {
 	if len(body) == 0 {
 		return nil, false
 	}
 	updated := body
 	changed := false
-	for _, path := range []string{"response_format", "text.format"} {
-		node := gjson.GetBytes(updated, path)
-		if !node.Exists() || !node.IsObject() {
-			continue
-		}
-		cleaned, ok := closeSchemaAdditionalPropertiesRaw(json.RawMessage(node.Raw))
+	for _, path := range []string{"response_format.json_schema.schema", "text.format.schema"} {
+		next, ok := closeSchemaAtPath(updated, path)
 		if !ok {
-			continue
-		}
-		next, err := sjson.SetRawBytes(updated, path, cleaned)
-		if err != nil {
 			continue
 		}
 		updated = next
@@ -888,24 +904,43 @@ func closeAdditionalPropertiesInRelayRequest(request any) {
 		if req == nil || req.ResponseFormat == nil {
 			return
 		}
-		if cleaned, ok := closeSchemaAdditionalPropertiesRaw(req.ResponseFormat.JsonSchema); ok {
+		if cleaned, ok := closeSchemaAtPath(req.ResponseFormat.JsonSchema, "schema"); ok {
 			req.ResponseFormat.JsonSchema = cleaned
 		}
 	case *dto.OpenAIResponsesRequest:
 		if req == nil {
 			return
 		}
-		if cleaned, ok := closeSchemaAdditionalPropertiesRaw(req.Text); ok {
+		if cleaned, ok := closeSchemaAtPath(req.Text, "format.schema"); ok {
 			req.Text = cleaned
 		}
 	case *dto.OpenAIResponsesCompactionRequest:
 		if req == nil {
 			return
 		}
-		if cleaned, ok := closeSchemaAdditionalPropertiesRaw(req.Text); ok {
+		if cleaned, ok := closeSchemaAtPath(req.Text, "format.schema"); ok {
 			req.Text = cleaned
 		}
 	}
+}
+
+func closeSchemaAtPath(raw json.RawMessage, path string) (json.RawMessage, bool) {
+	if len(raw) == 0 {
+		return nil, false
+	}
+	node := gjson.GetBytes(raw, path)
+	if !node.Exists() || !node.IsObject() {
+		return nil, false
+	}
+	cleaned, ok := closeSchemaAdditionalPropertiesRaw(json.RawMessage(node.Raw))
+	if !ok {
+		return nil, false
+	}
+	updated, err := sjson.SetRawBytes(raw, path, cleaned)
+	if err != nil {
+		return nil, false
+	}
+	return updated, true
 }
 
 func closeSchemaAdditionalPropertiesRaw(raw json.RawMessage) (json.RawMessage, bool) {
@@ -927,26 +962,69 @@ func closeSchemaAdditionalPropertiesRaw(raw json.RawMessage) (json.RawMessage, b
 }
 
 func closeSchemaAdditionalProperties(node any) bool {
+	schema, ok := node.(map[string]any)
+	if !ok {
+		return false
+	}
 	changed := false
-	switch value := node.(type) {
-	case map[string]any:
-		if jsonSchemaObject(value) && !jsonBoolFalse(value["additionalProperties"]) {
-			value["additionalProperties"] = false
+	if jsonSchemaObject(schema) && !jsonBoolFalse(schema["additionalProperties"]) {
+		schema["additionalProperties"] = false
+		changed = true
+	}
+	for _, key := range []string{
+		"items",
+		"additionalItems",
+		"unevaluatedItems",
+		"contains",
+		"additionalProperties",
+		"unevaluatedProperties",
+		"propertyNames",
+		"not",
+		"if",
+		"then",
+		"else",
+		"contentSchema",
+	} {
+		if closeSchemaSubnode(schema[key]) {
 			changed = true
 		}
-		for _, child := range value {
-			if closeSchemaAdditionalProperties(child) {
-				changed = true
+	}
+	for _, key := range []string{"allOf", "anyOf", "oneOf", "prefixItems"} {
+		if arr, ok := schema[key].([]any); ok {
+			for _, item := range arr {
+				if closeSchemaAdditionalProperties(item) {
+					changed = true
+				}
 			}
 		}
-	case []any:
-		for _, child := range value {
-			if closeSchemaAdditionalProperties(child) {
-				changed = true
+	}
+	for _, key := range []string{"properties", "patternProperties", "dependentSchemas", "$defs", "definitions"} {
+		if m, ok := schema[key].(map[string]any); ok {
+			for _, sub := range m {
+				if closeSchemaAdditionalProperties(sub) {
+					changed = true
+				}
 			}
 		}
 	}
 	return changed
+}
+
+func closeSchemaSubnode(node any) bool {
+	switch value := node.(type) {
+	case map[string]any:
+		return closeSchemaAdditionalProperties(value)
+	case []any:
+		changed := false
+		for _, item := range value {
+			if closeSchemaAdditionalProperties(item) {
+				changed = true
+			}
+		}
+		return changed
+	default:
+		return false
+	}
 }
 
 func jsonSchemaObject(schema map[string]any) bool {
@@ -968,42 +1046,6 @@ func jsonSchemaObject(schema map[string]any) bool {
 func jsonBoolFalse(value any) bool {
 	flag, ok := value.(bool)
 	return ok && !flag
-}
-
-// retryWithClosedAdditionalProperties resends the current channel once after
-// closing object schemas. Chat completions do not go through ResponsesHelper,
-// so both the direct chat path and the chat-to-responses path call this.
-func retryWithClosedAdditionalProperties(c *gin.Context, info *relaycommon.RelayInfo, storage common.BodyStorage, httpResp *http.Response, apiErr *types.NewAPIError, doRequest func(io.Reader) (any, error)) (*http.Response, *types.NewAPIError, bool) {
-	if storage == nil || httpResp == nil || doRequest == nil || !isAdditionalPropertiesRequiredError(httpResp.StatusCode, apiErr) {
-		return httpResp, apiErr, false
-	}
-	rawBody, err := storage.Bytes()
-	if err != nil {
-		return httpResp, apiErr, false
-	}
-	closedBody, closed := closeAdditionalPropertiesInBody(rawBody)
-	if !closed {
-		return httpResp, apiErr, false
-	}
-	closeAdditionalPropertiesInRelayRequest(info.Request)
-	logger.LogInfo(c, fmt.Sprintf("channel #%d rejected json schema without additionalProperties false, retrying after closing object schemas", info.ChannelId))
-	retryBody, retryCloser, bodyErr := relaycommon.NewOutboundJSONBody(closedBody)
-	if bodyErr != nil {
-		return httpResp, apiErr, false
-	}
-	defer retryCloser.Close()
-	retryResp, retryErr := doRequest(retryBody)
-	if retryErr != nil {
-		return httpResp, types.NewOpenAIError(retryErr, types.ErrorCodeDoRequestFailed, http.StatusInternalServerError), true
-	}
-	next, ok := retryResp.(*http.Response)
-	if !ok || next == nil {
-		return httpResp, apiErr, false
-	}
-	if next.StatusCode == http.StatusOK {
-		return next, nil, true
-	}
-	return next, service.RelayErrorHandler(c.Request.Context(), next, false), true
 }
 
 const defaultCallIDMaxLength = 64

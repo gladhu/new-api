@@ -220,20 +220,9 @@ func TextHelper(c *gin.Context, info *relaycommon.RelayInfo) (newAPIError *types
 		httpResp = resp.(*http.Response)
 		if httpResp.StatusCode != http.StatusOK {
 			newApiErr := service.RelayErrorHandler(c.Request.Context(), httpResp, false)
-			if nextResp, nextErr, retried := retryWithoutEnableThinking(c, info, outboundStorage, httpResp, newApiErr, func(body io.Reader) (any, error) {
+			httpResp, newApiErr = retryCompatibleRequest(c, info, outboundStorage, httpResp, newApiErr, func(body io.Reader) (any, error) {
 				return adaptor.DoRequest(c, info, body)
-			}); retried {
-				httpResp = nextResp
-				newApiErr = nextErr
-			}
-			if newApiErr != nil {
-				if nextResp, nextErr, retried := retryWithClosedAdditionalProperties(c, info, outboundStorage, httpResp, newApiErr, func(body io.Reader) (any, error) {
-					return adaptor.DoRequest(c, info, body)
-				}); retried {
-					httpResp = nextResp
-					newApiErr = nextErr
-				}
-			}
+			})
 			if newApiErr != nil {
 				service.ResetStatusCode(newApiErr, statusCodeMappingStr)
 				return newApiErr

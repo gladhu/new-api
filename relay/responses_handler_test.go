@@ -1278,6 +1278,14 @@ func TestCloseAdditionalPropertiesInBody(t *testing.T) {
 	assert.False(t, gjson.GetBytes(closedResponses, "text.format.additionalProperties").Exists())
 	assert.False(t, gjson.GetBytes(closedResponses, "text.format.schema.additionalProperties").Bool())
 	assert.False(t, gjson.GetBytes(closedResponses, "text.format.schema.properties.ok.additionalProperties").Exists())
+
+	withPropertiesField := []byte(`{"model":"gpt-4o","response_format":{"type":"json_schema","json_schema":{"name":"cfg","strict":true,"schema":{"type":"object","properties":{"properties":{"type":"string"},"meta":{"type":"object","properties":{"k":{"type":"string"}},"examples":[{"type":"object","properties":{"k":{"type":"string"}}}]}}}}}}`)
+	closedPropsField, ok := closeAdditionalPropertiesInBody(withPropertiesField)
+	require.True(t, ok)
+	assert.False(t, gjson.GetBytes(closedPropsField, "response_format.json_schema.schema.additionalProperties").Bool())
+	assert.False(t, gjson.GetBytes(closedPropsField, "response_format.json_schema.schema.properties.additionalProperties").Exists())
+	assert.False(t, gjson.GetBytes(closedPropsField, "response_format.json_schema.schema.properties.meta.additionalProperties").Bool())
+	assert.False(t, gjson.GetBytes(closedPropsField, "response_format.json_schema.schema.properties.meta.examples.0.additionalProperties").Exists())
 }
 
 func TestTextHelperRetriesAzureChatAfterClosingAdditionalProperties(t *testing.T) {
@@ -1522,4 +1530,81 @@ func TestResponsesHelperRetriesAfterClosingAdditionalProperties(t *testing.T) {
 	assert.Equal(t, http.StatusOK, recorder.Code)
 	assert.False(t, gjson.GetBytes(req.Text, "format.schema.additionalProperties").Bool())
 	assert.False(t, gjson.GetBytes(req.Text, "format.schema.properties.detail.additionalProperties").Bool())
+}
+
+func TestTextHelperKeepsEarlierEnableThinkingRemovalWhenRetryingAdditionalProperties(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	prevLogConsume := common.LogConsumeEnabled
+	common.LogConsumeEnabled = false
+	t.Cleanup(func() {
+		common.LogConsumeEnabled = prevLogConsume
+	})
+
+	var requestCount int32
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		bodyBytes, err := io.ReadAll(r.Body)
+		require.NoError(t, err)
+
+		attempt := atomic.AddInt32(&requestCount, 1)
+		switch attempt {
+		case 1:
+			assert.True(t, gjson.GetBytes(bodyBytes, "enable_thinking").Exists())
+			assert.False(t, gjson.GetBytes(bodyBytes, "response_format.json_schema.schema.additionalProperties").Exists())
+			w.Header().Set("Content-Type", "application/json")
+			w.WriteHeader(http.StatusBadRequest)
+			_, _ = w.Write([]byte(`{"error":{"message":"Unknown parameter: 'enable_thinking'.","type":"invalid_request_error","param":"enable_thinking","code":"unknown_parameter"}}`))
+		case 2:
+			assert.False(t, gjson.GetBytes(bodyBytes, "enable_thinking").Exists())
+			assert.False(t, gjson.GetBytes(bodyBytes, "response_format.json_schema.schema.additionalProperties").Exists())
+			w.Header().Set("Content-Type", "application/json")
+			w.WriteHeader(http.StatusBadRequest)
+			_, _ = w.Write([]byte(`{"error":{"message":"Invalid schema for response_format 'decision': In context=(), 'additionalProperties' is required to be supplied and to be false.","type":"invalid_request_error","code":"invalid_json_schema"}}`))
+		default:
+			require.Equal(t, int32(3), attempt)
+			assert.False(t, gjson.GetBytes(bodyBytes, "enable_thinking").Exists())
+			assert.False(t, gjson.GetBytes(bodyBytes, "response_format.json_schema.schema.additionalProperties").Bool())
+			w.Header().Set("Content-Type", "application/json")
+			w.WriteHeader(http.StatusOK)
+			_, _ = w.Write([]byte(`{
+				"id": "chatcmpl_ok",
+				"object": "chat.completion",
+				"choices": [{"index": 0, "message": {"role": "assistant", "content": ""}, "finish_reason": "stop"}],
+				"usage": {"prompt_tokens": 0, "completion_tokens": 0, "total_tokens": 0}
+			}`))
+		}
+	}))
+	defer upstream.Close()
+
+	recorder := httptest.NewRecorder()
+	c, _ := gin.CreateTestContext(recorder)
+	c.Request = httptest.NewRequest(http.MethodPost, "/v1/chat/completions", nil)
+	c.Request.Header.Set("Content-Type", "application/json")
+	common.SetContextKey(c, constant.ContextKeyChannelType, constant.ChannelTypeOpenAI)
+	common.SetContextKey(c, constant.ContextKeyChannelBaseUrl, upstream.URL)
+	common.SetContextKey(c, constant.ContextKeyOriginalModel, "gpt-4o")
+
+	req := &dto.GeneralOpenAIRequest{
+		Model:          "gpt-4o",
+		EnableThinking: json.RawMessage("true"),
+		ResponseFormat: &dto.ResponseFormat{
+			Type:       "json_schema",
+			JsonSchema: json.RawMessage(decisionJSONSchema),
+		},
+		Messages: []dto.Message{{Role: "user", Content: "hello"}},
+	}
+	info := &relaycommon.RelayInfo{
+		RelayMode:       relayconstant.RelayModeChatCompletions,
+		RelayFormat:     types.RelayFormatOpenAI,
+		OriginModelName: "gpt-4o",
+		RequestURLPath:  "/v1/chat/completions",
+		Request:         req,
+	}
+	info.PriceData.UsePrice = true
+
+	apiErr := TextHelper(c, info)
+	require.Nil(t, apiErr)
+	assert.Equal(t, int32(3), atomic.LoadInt32(&requestCount))
+	assert.Equal(t, http.StatusOK, recorder.Code)
+	assert.Nil(t, req.EnableThinking)
+	assert.False(t, gjson.GetBytes(req.ResponseFormat.JsonSchema, "schema.additionalProperties").Bool())
 }
