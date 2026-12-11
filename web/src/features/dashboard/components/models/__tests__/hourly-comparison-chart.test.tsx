@@ -37,8 +37,25 @@ vi.mock('@/features/dashboard/api', () => ({
   getCumulativeQuota: (...args: unknown[]) => getCumulativeQuota(...args),
 }))
 
+const chartSpecs: Array<{
+  data?: Array<{
+    values?: Array<{ hour?: string; series?: string; value?: number | null }>
+  }>
+  line?: { style?: { curveType?: string } }
+}> = []
+
 vi.mock('@visactor/react-vchart', () => ({
-  VChart: () => null,
+  VChart: (props: {
+    spec?: {
+      data?: Array<{
+        values?: Array<{ hour?: string; series?: string; value?: number | null }>
+      }>
+      line?: { style?: { curveType?: string } }
+    }
+  }) => {
+    chartSpecs.push(props.spec ?? {})
+    return null
+  },
 }))
 
 vi.mock('@/lib/use-chart-theme', () => ({
@@ -78,6 +95,7 @@ function renderChart(username?: string, kind: HourlyComparisonKind = 'quota') {
 
 describe('hourly comparison chart controls', () => {
   afterEach(() => {
+    chartSpecs.length = 0
     getCumulativeQuota.mockReset()
     useAuthStore.getState().auth.setUser(null)
   })
@@ -251,7 +269,11 @@ describe('hourly comparison chart controls', () => {
     expect(
       screen.getByRole('region', { name: 'Cost per 100M tokens' })
     ).toBeVisible()
-    expect(screen.queryByRole('tab')).not.toBeInTheDocument()
+    expect(screen.getByRole('tab', { name: 'By hour' })).toHaveAttribute(
+      'aria-selected',
+      'true'
+    )
+    expect(screen.queryByRole('tab', { name: 'All tokens' })).not.toBeInTheDocument()
     expect(await screen.findByText(/Average/)).toBeVisible()
     expect(screen.getByText(/Today/)).toBeVisible()
     expect(screen.getByText(/Yesterday/)).toBeVisible()
@@ -415,5 +437,64 @@ describe('hourly comparison chart controls', () => {
       'true'
     )
     expect(dailyCalls()).toHaveLength(beforeMetricChange)
+  })
+
+  test('shows one unit cost per day and the period price from summed quota and tokens', async () => {
+    const user = userEvent.setup()
+    signInAsAdmin()
+    getCumulativeQuota.mockResolvedValue({
+      models: rankedModels({ tokens: ['gpt-4o'] }),
+      points: [
+        {
+          created_at: Math.floor(Date.now() / 1000),
+          quota: 500_000,
+          token_used: 1_000_000,
+        },
+      ],
+    })
+
+    renderChart(undefined, 'unitCost')
+    await user.click(screen.getByRole('tab', { name: 'By day' }))
+
+    expect(screen.getByRole('tab', { name: 'By day' })).toHaveAttribute(
+      'aria-selected',
+      'true'
+    )
+    expect(
+      screen.queryByRole('button', { name: 'Compare another day' })
+    ).not.toBeInTheDocument()
+    expect(screen.getByRole('button', { name: 'Date Range' })).toBeVisible()
+    expect(
+      screen.getByText('Cost per 100 million tokens, by day')
+    ).toBeVisible()
+    await waitFor(() => {
+      expect(getCumulativeQuota).toHaveBeenCalledWith(
+        expect.objectContaining({ daily: true })
+      )
+    })
+    const dailyCall = getCumulativeQuota.mock.calls.find((call) => {
+      const params = call[0] as { daily?: boolean }
+      return params.daily === true
+    })
+    const params = dailyCall?.[0] as {
+      start_timestamp: number
+      end_timestamp: number
+    }
+    const span = params.end_timestamp - params.start_timestamp
+    expect(span).toBeGreaterThan(6 * 24 * 60 * 60)
+    expect(span).toBeLessThan(8 * 24 * 60 * 60)
+    await waitFor(() => {
+      const dailyValues = chartSpecs.at(-1)?.data?.[0]?.values ?? []
+      expect(dailyValues).toHaveLength(7)
+      expect(dailyValues.every((point) => point.series === 'All models')).toBe(
+        true
+      )
+      expect(dailyValues.at(-1)?.value).toBe(50_000_000)
+      expect(dailyValues.slice(0, 6).every((point) => point.value == null)).toBe(
+        true
+      )
+      expect(chartSpecs.at(-1)?.line?.style?.curveType).toBe('linear')
+    })
+    expect(screen.getByText(/Period/)).toBeVisible()
   })
 })

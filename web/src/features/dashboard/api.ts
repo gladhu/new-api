@@ -180,6 +180,7 @@ export async function getChannelSpeed(params: {
   end_timestamp: number
   model_name: string
   by_channel?: boolean
+  daily?: boolean
 }) {
   const res = await api.get<{
     success: boolean
@@ -191,6 +192,7 @@ export async function getChannelSpeed(params: {
       end_timestamp: params.end_timestamp,
       model_name: params.model_name,
       ...(params.by_channel ? { by_channel: 1 } : {}),
+      ...(params.daily ? { daily: 1 } : {}),
     },
   })
   if (!res.data.success || !res.data.data) {

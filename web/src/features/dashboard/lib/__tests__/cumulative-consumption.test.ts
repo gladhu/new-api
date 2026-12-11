@@ -22,6 +22,7 @@ import {
   buildCumulativeConsumptionSeries,
   buildCumulativeConsumptionSpec,
   buildDailyTokenSeries,
+  buildDailyUnitCostSeries,
   buildHourlyUnitCostSeries,
   dailyTokenSpan,
   defaultDailyTokenPeriod,
@@ -30,6 +31,7 @@ import {
   isSelectableCompareDay,
   isSelectableDailyTokenDay,
   quotaPerHundredMillionTokens,
+  summarizeDailyUnitCost,
 } from '@/features/dashboard/lib/cumulative-consumption'
 
 const labels = {
@@ -341,6 +343,72 @@ describe('hourly cost per 100 million tokens', () => {
     expect(series.averages.find((item) => item.kind === 'compare')?.value).toBe(
       quotaPerHundredMillionTokens(5, 50)
     )
+  })
+})
+
+describe('daily cost per 100 million tokens', () => {
+  const now = new Date(2026, 9, 29, 15, 30, 0)
+
+  test('prices each day from that day totals and prices the period from the summed totals', () => {
+    const points = [
+      {
+        created_at: unix(new Date(2026, 9, 27, 10, 0, 0)),
+        quota: 100,
+        token_used: 100,
+      },
+      {
+        created_at: unix(new Date(2026, 9, 28, 8, 0, 0)),
+        quota: 50,
+        token_used: 0,
+      },
+      {
+        created_at: unix(new Date(2026, 9, 29, 10, 0, 0)),
+        quota: 200,
+        token_used: 1000,
+      },
+      {
+        created_at: unix(new Date(2026, 9, 29, 11, 0, 0)),
+        quota: 50,
+        token_used: 0,
+      },
+      {
+        created_at: unix(new Date(2026, 9, 29, 16, 0, 0)),
+        quota: 999,
+        token_used: 999,
+      },
+      {
+        created_at: unix(new Date(2026, 9, 26, 12, 0, 0)),
+        quota: 9,
+        token_used: 9,
+      },
+    ]
+    const start = new Date(2026, 9, 27)
+    const end = new Date(2026, 9, 29)
+    const series = buildDailyUnitCostSeries({
+      points,
+      start,
+      end,
+      now,
+      series: 'All models',
+    })
+
+    expect(series).toHaveLength(3)
+    expect(series[0]).toMatchObject({
+      hour: '2026-10-27',
+      series: 'All models',
+      value: quotaPerHundredMillionTokens(100, 100),
+    })
+    expect(series[1]?.value).toBeNull()
+    expect(series[2]?.value).toBe(quotaPerHundredMillionTokens(250, 1000))
+    const period = summarizeDailyUnitCost(points, start, end, now)
+    const firstDay = quotaPerHundredMillionTokens(100, 100)
+    const lastDay = quotaPerHundredMillionTokens(250, 1000)
+    expect(period).toBe(quotaPerHundredMillionTokens(400, 1100))
+    expect(firstDay).not.toBeNull()
+    expect(lastDay).not.toBeNull()
+    if (firstDay != null && lastDay != null) {
+      expect(period).not.toBe((firstDay + lastDay) / 2)
+    }
   })
 })
 

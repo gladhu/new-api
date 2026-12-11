@@ -16,7 +16,10 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 
 For commercial licensing, please contact support@quantumnous.com
 */
-import { isSelectableCompareDay } from '@/features/dashboard/lib/cumulative-consumption'
+import {
+  formatCumulativeDayLabel,
+  isSelectableCompareDay,
+} from '@/features/dashboard/lib/cumulative-consumption'
 import type { ChannelSpeedPoint } from '@/features/dashboard/types'
 import { getStartOfDay } from '@/lib/time'
 
@@ -201,12 +204,24 @@ export function buildSpeedSeries(input: {
   return series
 }
 
-export function summarizeSpeed(
-  metric: SpeedMetric,
+function eachSpeedDay(start: Date, end: Date): Date[] {
+  const from = getStartOfDay(start)
+  const to = getStartOfDay(end)
+  const cursor = from.getTime() <= to.getTime() ? new Date(from) : new Date(to)
+  const lastTime = Math.max(from.getTime(), to.getTime())
+  const days: Date[] = []
+  while (cursor.getTime() <= lastTime && days.length < 370) {
+    days.push(new Date(cursor))
+    cursor.setDate(cursor.getDate() + 1)
+  }
+  return days
+}
+
+function daySpeedSums(
   points: ChannelSpeedPoint[],
   day: Date,
   capAt?: Date
-): number | null {
+): SpeedSums {
   const sameDay = Boolean(capAt && localDayKey(capAt) === localDayKey(day))
   const buckets = accumulateDay(points, day, sameDay ? capAt : undefined)
   const end = sameDay && capAt ? capAt.getHours() : HOURS_IN_DAY - 1
@@ -225,6 +240,64 @@ export function summarizeSpeed(
     total.ttftCount += bucket.ttftCount
     total.outputTokens += bucket.outputTokens
     total.generationMs += bucket.generationMs
+  }
+  return total
+}
+
+export function summarizeSpeed(
+  metric: SpeedMetric,
+  points: ChannelSpeedPoint[],
+  day: Date,
+  capAt?: Date
+): number | null {
+  return speedValue(metric, daySpeedSums(points, day, capAt))
+}
+
+// buildSpeedDailySeries is one point per day. Each value divides that day's
+// summed counters. A day with no samples for the metric is blank.
+export function buildSpeedDailySeries(input: {
+  metric: SpeedMetric
+  points: ChannelSpeedPoint[]
+  start: Date
+  end: Date
+  now?: Date
+  series: string
+}): SpeedSeriesPoint[] {
+  return eachSpeedDay(input.start, input.end).map((day, index) => {
+    const sums = daySpeedSums(input.points, day, input.now)
+    return {
+      hour: formatCumulativeDayLabel(day),
+      hourIndex: index,
+      series: input.series,
+      value: speedValue(input.metric, sums),
+      requests: sums.requests,
+    }
+  })
+}
+
+// summarizeSpeedRange divides the period's summed counters, not the average of
+// the daily latencies.
+export function summarizeSpeedRange(
+  metric: SpeedMetric,
+  points: ChannelSpeedPoint[],
+  start: Date,
+  end: Date,
+  now?: Date
+): number | null {
+  const total: SpeedSums = {
+    requests: 0,
+    ttftSumMs: 0,
+    ttftCount: 0,
+    outputTokens: 0,
+    generationMs: 0,
+  }
+  for (const day of eachSpeedDay(start, end)) {
+    const sums = daySpeedSums(points, day, now)
+    total.requests += sums.requests
+    total.ttftSumMs += sums.ttftSumMs
+    total.ttftCount += sums.ttftCount
+    total.outputTokens += sums.outputTokens
+    total.generationMs += sums.generationMs
   }
   return speedValue(metric, total)
 }

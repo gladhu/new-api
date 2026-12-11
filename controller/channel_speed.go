@@ -33,7 +33,20 @@ func GetChannelSpeed(c *gin.Context) {
 		common.ApiErrorMsg(c, "invalid model_name")
 		return
 	}
-	data, err := channelspeed.Query(modelName, startTimestamp, endTimestamp, c.Query("by_channel") == "1")
+	byChannel := c.Query("by_channel") == "1"
+	if byChannel && endTimestamp-startTimestamp > maxCacheHitSpanSeconds {
+		common.ApiErrorMsg(c, "时间跨度不能超过 2 天")
+		return
+	}
+	// Longer ranges read the stored hourly sums so a full-year chart does not scan the log table.
+	daily := c.Query("daily") == "1"
+	var data *model.ChannelSpeedSeries
+	var err error
+	if daily && endTimestamp-startTimestamp > maxCacheHitDailyBackfillSeconds {
+		data, err = channelspeed.QueryStored(modelName, startTimestamp, endTimestamp)
+	} else {
+		data, err = channelspeed.Query(modelName, startTimestamp, endTimestamp, byChannel)
+	}
 	if err != nil {
 		common.ApiError(c, err)
 		return

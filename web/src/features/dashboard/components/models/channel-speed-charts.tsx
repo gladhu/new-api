@@ -22,7 +22,7 @@ import { Timer, X } from 'lucide-react'
 import { useMemo, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 
-import { DatePicker } from '@/components/date-picker'
+import { DatePicker, DateRangePicker } from '@/components/date-picker'
 import { Button } from '@/components/ui/button'
 import { Combobox } from '@/components/ui/combobox'
 import { IconBadge } from '@/components/ui/icon-badge'
@@ -37,16 +37,20 @@ import {
   CACHE_HIT_DAY_LOOKBACK,
   cacheHitChannelLabels,
   cacheHitDayRange,
+  cacheHitSpan,
+  defaultCacheHitPeriod,
   isSelectableCacheHitDay,
 } from '@/features/dashboard/lib/cache-hit-rate'
 import {
   buildSpeedChannelSeries,
   buildSpeedComparisonSeries,
+  buildSpeedDailySeries,
   formatFirstTokenLatency,
   formatOutputTokenLatency,
   hasSpeedValue,
   latencyAxisMax,
   summarizeSpeed,
+  summarizeSpeedRange,
   type SpeedMetric,
   type SpeedSeriesPoint,
 } from '@/features/dashboard/lib/channel-speed'
@@ -63,7 +67,7 @@ import { useChartTheme } from '@/lib/use-chart-theme'
 import { VCHART_OPTION } from '@/lib/vchart'
 import { useAuthStore } from '@/stores/auth-store'
 
-type SpeedMode = 'channels' | 'all'
+type SpeedMode = 'channels' | 'all' | 'daily'
 
 const SPEED_METRICS: Array<{
   id: SpeedMetric
@@ -129,8 +133,12 @@ export function ChannelSpeedCharts() {
   const [mode, setMode] = useState<SpeedMode>('channels')
   const [channelDay, setChannelDay] = useState(() => getStartOfDay(new Date()))
   const [compareDate, setCompareDate] = useState<Date | undefined>(undefined)
+  const [periodRange, setPeriodRange] = useState(() =>
+    defaultCacheHitPeriod(new Date())
+  )
 
   const today = getStartOfDay(new Date())
+  const periodSpan = cacheHitSpan(periodRange.start, periodRange.end)
   const modelRange = cacheHitDayRange(today)
   const modelsQuery = useQuery({
     queryKey: [
@@ -182,10 +190,32 @@ export function ChannelSpeedCharts() {
     day: compareDate ?? today,
     enabled: queryEnabled && mode === 'all' && compareDate != null,
   })
+  const periodQuery = useQuery({
+    queryKey: [
+      'dashboard',
+      'channel-speed',
+      selectedModel,
+      periodSpan.start_timestamp,
+      periodSpan.end_timestamp,
+      'period',
+    ],
+    queryFn: () =>
+      getChannelSpeed({
+        ...periodSpan,
+        model_name: selectedModel,
+        daily: true,
+      }),
+    enabled: queryEnabled && mode === 'daily',
+    staleTime: 60 * 1000,
+    refetchInterval: 60 * 1000,
+    retry: false,
+  })
 
   let activeQueries = [todayQuery, yesterdayQuery, lastWeekQuery]
   if (mode === 'channels') {
     activeQueries = [channelQuery]
+  } else if (mode === 'daily') {
+    activeQueries = [periodQuery]
   } else if (compareDate) {
     activeQueries = [todayQuery, yesterdayQuery, lastWeekQuery, compareQuery]
   }
@@ -196,6 +226,11 @@ export function ChannelSpeedCharts() {
 
   const comparisonUpdatedAt =
     mode === 'channels' ? channelQuery.dataUpdatedAt : todayQuery.dataUpdatedAt
+  const periodUpdatedAt = periodQuery.dataUpdatedAt
+  const periodNow = useMemo(
+    () => (periodUpdatedAt > 0 ? new Date(periodUpdatedAt) : new Date()),
+    [periodUpdatedAt]
+  )
   const comparisonNow = useMemo(
     () =>
       comparisonUpdatedAt > 0 ? new Date(comparisonUpdatedAt) : new Date(),
@@ -213,6 +248,17 @@ export function ChannelSpeedCharts() {
 
   const seriesByMetric = useMemo(() => {
     const build = (metric: SpeedMetric): SpeedSeriesPoint[] => {
+      if (mode === 'daily') {
+        if (!periodQuery.isSuccess) return []
+        return buildSpeedDailySeries({
+          metric,
+          points: periodQuery.data?.points ?? [],
+          start: periodRange.start,
+          end: periodRange.end,
+          now: periodNow,
+          series: selectedModel,
+        })
+      }
       if (mode === 'channels') {
         if (!channelQuery.isSuccess) return []
         const channels = channelQuery.data?.channels ?? []
@@ -271,6 +317,12 @@ export function ChannelSpeedCharts() {
     lastWeekQuery.data?.points,
     lastWeekQuery.isSuccess,
     mode,
+    periodNow,
+    periodQuery.data?.points,
+    periodQuery.isSuccess,
+    periodRange.end,
+    periodRange.start,
+    selectedModel,
     t,
     todayQuery.data?.points,
     todayQuery.isSuccess,
@@ -312,6 +364,7 @@ export function ChannelSpeedCharts() {
             <TabsList>
               <TabsTrigger value='channels'>{t('By channel')}</TabsTrigger>
               <TabsTrigger value='all'>{t('All channels')}</TabsTrigger>
+              <TabsTrigger value='daily'>{t('By day')}</TabsTrigger>
             </TabsList>
           </Tabs>
           <div className='min-w-0 flex-1 sm:w-[220px] sm:flex-none'>
@@ -344,7 +397,8 @@ export function ChannelSpeedCharts() {
               endMonth={today}
               className='h-8 w-full min-w-0 sm:w-[180px]'
             />
-          ) : (
+          ) : null}
+          {mode === 'all' ? (
             <div className='flex min-w-0 items-center gap-1 sm:w-[220px]'>
               <DatePicker
                 selected={compareDate}
@@ -381,7 +435,24 @@ export function ChannelSpeedCharts() {
                 </Button>
               ) : null}
             </div>
-          )}
+          ) : null}
+          {mode === 'daily' ? (
+            <DateRangePicker
+              selected={{ from: periodRange.start, to: periodRange.end }}
+              onSelect={(range) => {
+                const now = new Date()
+                if (!isSelectableCacheHitDay(range.from, now)) return
+                if (!isSelectableCacheHitDay(range.to, now)) return
+                setPeriodRange({ start: range.from, end: range.to })
+              }}
+              ariaLabel={t('Date Range')}
+              disabled={(date) => !isSelectableCacheHitDay(date, new Date())}
+              defaultMonth={periodRange.end}
+              startMonth={channelMin}
+              endMonth={today}
+              className='h-8 w-full min-w-0 sm:w-[220px]'
+            />
+          ) : null}
         </div>
       </div>
       {notice ? (
@@ -391,14 +462,33 @@ export function ChannelSpeedCharts() {
       ) : (
         SPEED_METRICS.map((metric) => {
           const points = seriesByMetric[metric.id]
-          const summary = summarizeSpeed(
-            metric.id,
-            summaryPoints,
-            summaryDay,
-            comparisonNow
-          )
+          const summary =
+            mode === 'daily'
+              ? summarizeSpeedRange(
+                  metric.id,
+                  periodQuery.data?.points ?? [],
+                  periodRange.start,
+                  periodRange.end,
+                  periodNow
+                )
+              : summarizeSpeed(
+                  metric.id,
+                  summaryPoints,
+                  summaryDay,
+                  comparisonNow
+                )
           const summaryText =
             summary == null ? t('No data') : metric.format(summary)
+          let description = t(metric.descriptionKey)
+          if (mode === 'daily' && metric.id === 'ttft') {
+            description = t(
+              'Time from the request start until the first output token, by day'
+            )
+          } else if (mode === 'daily') {
+            description = t(
+              'Average time for each output token after the first one, by day'
+            )
+          }
           let chartBody
           if (isLoading) {
             chartBody = <Skeleton className='h-full w-full' />
@@ -423,7 +513,7 @@ export function ChannelSpeedCharts() {
             const yMax = latencyAxisMax(points.map((point) => point.value))
             chartBody = (
               <VChart
-                key={`${metric.id}-${mode}-${selectedModel}-${channelDay.getTime()}-${compareDate?.getTime() ?? 'none'}-${resolvedTheme}`}
+                key={`${metric.id}-${mode}-${selectedModel}-${channelDay.getTime()}-${compareDate?.getTime() ?? 'none'}-${periodRange.start.getTime()}-${periodRange.end.getTime()}-${resolvedTheme}`}
                 spec={{
                   ...built,
                   axes:
@@ -457,7 +547,17 @@ export function ChannelSpeedCharts() {
                   <div className='text-sm font-semibold'>
                     {t(metric.titleKey)}
                   </div>
-                  {selectedModel !== '' && !isLoading ? (
+                  {mode === 'daily' ? (
+                    <span className='text-muted-foreground text-xs'>
+                      {t('Period')}{' '}
+                      {periodQuery.isLoading ? (
+                        <Skeleton className='inline-block h-3 w-12 align-middle' />
+                      ) : (
+                        summaryText
+                      )}
+                    </span>
+                  ) : null}
+                  {mode !== 'daily' && selectedModel !== '' && !isLoading ? (
                     <span className='text-muted-foreground text-xs'>
                       {mode === 'channels'
                         ? formatCumulativeDayLabel(channelDay)
@@ -467,7 +567,7 @@ export function ChannelSpeedCharts() {
                   ) : null}
                 </div>
                 <div className='text-muted-foreground text-xs'>
-                  {t(metric.descriptionKey)}
+                  {description}
                 </div>
               </div>
               <div

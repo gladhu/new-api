@@ -21,10 +21,12 @@ import { describe, expect, test } from 'vitest'
 import {
   buildSpeedChannelSeries,
   buildSpeedComparisonSeries,
+  buildSpeedDailySeries,
   firstTokenSeconds,
   latencyAxisMax,
   outputTokenMs,
   summarizeSpeed,
+  summarizeSpeedRange,
 } from '@/features/dashboard/lib/channel-speed'
 
 function unix(date: Date): number {
@@ -144,6 +146,62 @@ describe('channel speed', () => {
     )
     expect(all?.value).toBeCloseTo(2)
     expect(all?.requests).toBe(2)
+  })
+
+  test('divides each day from that day counters and the period from the summed counters', () => {
+    const start = new Date(2026, 9, 27)
+    const end = new Date(2026, 9, 29)
+    const points = [
+      {
+        created_at: unix(new Date(2026, 9, 27, 10, 0, 0)),
+        request_count: 1,
+        ttft_sum_ms: 1000,
+        ttft_count: 1,
+        output_tokens: 10,
+        generation_ms: 500,
+      },
+      {
+        created_at: unix(new Date(2026, 9, 29, 11, 0, 0)),
+        request_count: 3,
+        ttft_sum_ms: 9000,
+        ttft_count: 3,
+        output_tokens: 30,
+        generation_ms: 9000,
+      },
+      {
+        created_at: unix(new Date(2026, 9, 29, 16, 0, 0)),
+        request_count: 9,
+        ttft_sum_ms: 90000,
+        ttft_count: 9,
+        output_tokens: 90,
+        generation_ms: 90000,
+      },
+    ]
+
+    const series = buildSpeedDailySeries({
+      metric: 'ttft',
+      points,
+      start,
+      end,
+      now,
+      series: 'gpt-a',
+    })
+
+    expect(series).toHaveLength(3)
+    expect(series[0]).toMatchObject({
+      hour: '2026-10-27',
+      series: 'gpt-a',
+      value: 1,
+      requests: 1,
+    })
+    expect(series[1]).toMatchObject({ value: null, requests: 0 })
+    expect(series[2]?.value).toBeCloseTo(3)
+    expect(summarizeSpeedRange('ttft', points, start, end, now)).toBeCloseTo(
+      2.5
+    )
+    expect(summarizeSpeedRange('tpot', points, start, end, now)).toBeCloseTo(
+      237.5
+    )
   })
 
   test('caps the axis when a few hours are far above the rest', () => {

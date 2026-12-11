@@ -41,7 +41,9 @@ import {
   buildCumulativeConsumptionSeries,
   buildCumulativeConsumptionSpec,
   buildDailyTokenSeries,
+  buildDailyUnitCostSeries,
   buildHourlyUnitCostSeries,
+  summarizeDailyUnitCost,
   DAILY_TOKEN_LOOKBACK_DAYS,
   dailyTokenSpan,
   defaultDailyTokenPeriod,
@@ -151,7 +153,9 @@ export function HourlyComparisonChart(props: HourlyComparisonChartProps) {
   const [metric, setMetric] = useState<HourlyMetric>(
     config.metrics[0]?.value ?? 'quota'
   )
-  const showDaily = props.kind === 'tokens' && tokenView === 'daily'
+  const showTokenDaily = props.kind === 'tokens' && tokenView === 'daily'
+  const showUnitDaily = props.kind === 'unitCost' && tokenView === 'daily'
+  const showDaily = showTokenDaily || showUnitDaily
 
   const username = isAdmin ? props.username?.trim() : undefined
   const range = getCumulativeQueryRange(new Date())
@@ -239,7 +243,7 @@ export function HourlyComparisonChart(props: HourlyComparisonChartProps) {
   )
   const isUnitCost = props.kind === 'unitCost'
   const unitCost = useMemo(() => {
-    if (!isUnitCost || !query.isSuccess) return null
+    if (!isUnitCost || showUnitDaily || !query.isSuccess) return null
     return buildHourlyUnitCostSeries({
       points: query.data?.points ?? [],
       now: comparisonNow,
@@ -253,6 +257,7 @@ export function HourlyComparisonChart(props: HourlyComparisonChartProps) {
     isUnitCost,
     query.data?.points,
     query.isSuccess,
+    showUnitDaily,
   ])
   const series = useMemo(() => {
     if (!query.isSuccess || isUnitCost || showDaily) return []
@@ -275,7 +280,7 @@ export function HourlyComparisonChart(props: HourlyComparisonChartProps) {
   ])
 
   const dailySeries = useMemo(() => {
-    if (!showDaily || !query.isSuccess) return []
+    if (!showTokenDaily || !query.isSuccess) return []
     return buildDailyTokenSeries({
       points: query.data?.points ?? [],
       metric,
@@ -290,22 +295,62 @@ export function HourlyComparisonChart(props: HourlyComparisonChartProps) {
     query.data?.points,
     query.isSuccess,
     selectedModel,
-    showDaily,
+    showTokenDaily,
     t,
   ])
   const periodTotal = dailySeries.reduce((sum, point) => sum + point.value, 0)
+  const unitCostDaily = useMemo(() => {
+    if (!showUnitDaily || !query.isSuccess) return null
+    const points = query.data?.points ?? []
+    return {
+      points: buildDailyUnitCostSeries({
+        points,
+        start: periodRange.start,
+        end: periodRange.end,
+        now: comparisonNow,
+        series: selectedModel || t('All models'),
+      }),
+      period: summarizeDailyUnitCost(
+        points,
+        periodRange.start,
+        periodRange.end,
+        comparisonNow
+      ),
+    }
+  }, [
+    comparisonNow,
+    periodRange.end,
+    periodRange.start,
+    query.data?.points,
+    query.isSuccess,
+    selectedModel,
+    showUnitDaily,
+    t,
+  ])
 
   const todayTotal =
     [...series].reverse().find((point) => point.kind === 'today')?.value ?? 0
   const chartPoints = useMemo(() => {
-    if (showDaily) return dailySeries
+    if (showUnitDaily) return unitCostDaily?.points ?? []
+    if (showTokenDaily) return dailySeries
     if (isUnitCost) return unitCost?.points ?? []
     return series
-  }, [dailySeries, isUnitCost, series, showDaily, unitCost])
+  }, [
+    dailySeries,
+    isUnitCost,
+    series,
+    showTokenDaily,
+    showUnitDaily,
+    unitCost,
+    unitCostDaily?.points,
+  ])
+  const unitDailyHasValue = (unitCostDaily?.points ?? []).some(
+    (point) => point.value != null
+  )
 
   const spec = useMemo(() => {
     if (!query.isSuccess) return null
-    return buildCumulativeConsumptionSpec({
+    const built = buildCumulativeConsumptionSpec({
       points: chartPoints,
       resolvedTheme,
       formatValue: config.formatAxis,
@@ -315,7 +360,24 @@ export function HourlyComparisonChart(props: HourlyComparisonChartProps) {
         return `${config.formatValue(point.value)} (${t('This hour')} ${config.formatValue(point.hourly ?? 0)})`
       },
     })
-  }, [chartPoints, config, isUnitCost, query.isSuccess, resolvedTheme, showDaily, t])
+    if (!showUnitDaily) return built
+    return {
+      ...built,
+      line: {
+        ...built.line,
+        style: { ...built.line.style, curveType: 'linear' as const },
+      },
+    }
+  }, [
+    chartPoints,
+    config,
+    isUnitCost,
+    query.isSuccess,
+    resolvedTheme,
+    showDaily,
+    showUnitDaily,
+    t,
+  ])
 
   const compareLabel = compareDate
     ? `${t('Compare another day')}: ${formatCumulativeDayLabel(compareDate)}`
@@ -328,6 +390,12 @@ export function HourlyComparisonChart(props: HourlyComparisonChartProps) {
     chartBody = (
       <div className='text-muted-foreground flex h-full items-center justify-center px-4 text-center text-xs'>
         {t(config.errorKey)}
+      </div>
+    )
+  } else if (showUnitDaily && query.isSuccess && !unitDailyHasValue) {
+    chartBody = (
+      <div className='text-muted-foreground flex h-full items-center justify-center px-4 text-center text-xs'>
+        {t('No data')}
       </div>
     )
   } else if (themeReady && spec) {
@@ -353,11 +421,25 @@ export function HourlyComparisonChart(props: HourlyComparisonChartProps) {
       </span>
     ) : null
   const periodSummary =
-    showDaily && query.isSuccess ? (
+    showTokenDaily && query.isSuccess ? (
       <span className='text-muted-foreground text-xs'>
         {t('Period')} {config.formatValue(periodTotal)}
       </span>
     ) : null
+  let unitPeriodText = t('No data')
+  if (unitCostDaily?.period != null) {
+    unitPeriodText = config.formatValue(unitCostDaily.period)
+  }
+  const unitPeriodSummary = showUnitDaily ? (
+    <span className='text-muted-foreground text-xs'>
+      {t('Period')}{' '}
+      {query.isLoading ? (
+        <Skeleton className='inline-block h-3 w-12 align-middle' />
+      ) : (
+        unitPeriodText
+      )}
+    </span>
+  ) : null
   const averageSummary =
     isUnitCost && unitCost ? (
       <span className='text-muted-foreground text-xs'>
@@ -371,6 +453,13 @@ export function HourlyComparisonChart(props: HourlyComparisonChartProps) {
         ))}
       </span>
     ) : null
+
+  let chartDescription = t(config.descriptionKey)
+  if (showTokenDaily) {
+    chartDescription = t('Daily token usage over the selected period')
+  } else if (showUnitDaily) {
+    chartDescription = t('Cost per 100 million tokens, by day')
+  }
 
   const titleId = `hourly-comparison-${props.kind}-title`
   const modelId = `hourly-comparison-${props.kind}-model`
@@ -388,7 +477,10 @@ export function HourlyComparisonChart(props: HourlyComparisonChartProps) {
       <div className='flex w-full flex-col gap-2 border-b px-3 py-2 sm:gap-3 sm:px-5 sm:py-3 lg:flex-row lg:items-center lg:justify-between'>
         {props.embedded ? (
           <div className='flex flex-wrap items-baseline gap-x-2'>
-            {periodSummary ?? averageSummary ?? todaySummary}
+            {periodSummary ??
+              unitPeriodSummary ??
+              averageSummary ??
+              todaySummary}
           </div>
         ) : (
           <div className='flex min-w-0 items-center gap-2'>
@@ -400,19 +492,20 @@ export function HourlyComparisonChart(props: HourlyComparisonChartProps) {
                 <div id={titleId} className='text-sm font-semibold'>
                   {t(config.titleKey)}
                 </div>
-                {periodSummary ?? averageSummary ?? todaySummary}
+                {periodSummary ??
+                  unitPeriodSummary ??
+                  averageSummary ??
+                  todaySummary}
               </div>
               <div className='text-muted-foreground text-xs'>
-                {showDaily
-                  ? t('Daily token usage over the selected period')
-                  : t(config.descriptionKey)}
+                {chartDescription}
               </div>
             </div>
           </div>
         )}
 
         <div className='flex w-full flex-col gap-2 sm:flex-row sm:flex-wrap sm:items-center lg:w-auto'>
-          {props.kind === 'tokens' ? (
+          {props.kind === 'tokens' || props.kind === 'unitCost' ? (
             <Tabs
               value={tokenView}
               onValueChange={(value) =>

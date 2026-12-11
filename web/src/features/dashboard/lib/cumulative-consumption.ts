@@ -287,6 +287,86 @@ export function buildDailyTokenSeries(input: {
   return points
 }
 
+export interface DailyUnitCostPoint {
+  hour: string
+  hourIndex: number
+  series: string
+  // Null when that day has no tokens, so the line breaks instead of plotting a fake zero.
+  value: number | null
+}
+
+function eachConsumptionDay(start: Date, end: Date): Date[] {
+  const from = getStartOfDay(start)
+  const to = getStartOfDay(end)
+  const cursor = from.getTime() <= to.getTime() ? new Date(from) : new Date(to)
+  const lastTime = Math.max(from.getTime(), to.getTime())
+  const days: Date[] = []
+  while (cursor.getTime() <= lastTime && days.length < 370) {
+    days.push(new Date(cursor))
+    cursor.setDate(cursor.getDate() + 1)
+  }
+  return days
+}
+
+function dayQuotaTotals(
+  points: HourlyQuotaPoint[],
+  day: Date,
+  capAt?: Date
+): { quota: number; tokens: number } {
+  const sameDay = Boolean(capAt && localDayKey(capAt) === localDayKey(day))
+  const buckets = accumulateQuotaAndTokens(
+    points,
+    day,
+    sameDay ? capAt : undefined
+  )
+  const end = sameDay && capAt ? capAt.getHours() : HOURS_IN_DAY - 1
+  let quota = 0
+  let tokens = 0
+  for (let hour = 0; hour <= end; hour += 1) {
+    quota += buckets.quota[hour] ?? 0
+    tokens += buckets.tokens[hour] ?? 0
+  }
+  return { quota, tokens }
+}
+
+// buildDailyUnitCostSeries is one point per local day. Each value is that day's
+// quota divided by that day's tokens. A day with no tokens is blank.
+export function buildDailyUnitCostSeries(input: {
+  points: HourlyQuotaPoint[]
+  start: Date
+  end: Date
+  now?: Date
+  series: string
+}): DailyUnitCostPoint[] {
+  return eachConsumptionDay(input.start, input.end).map((day, index) => {
+    const totals = dayQuotaTotals(input.points, day, input.now)
+    return {
+      hour: formatCumulativeDayLabel(day),
+      hourIndex: index,
+      series: input.series,
+      value: quotaPerHundredMillionTokens(totals.quota, totals.tokens),
+    }
+  })
+}
+
+// summarizeDailyUnitCost is the selected period's price: total quota divided by
+// total tokens, not the average of the daily prices.
+export function summarizeDailyUnitCost(
+  points: HourlyQuotaPoint[],
+  start: Date,
+  end: Date,
+  now?: Date
+): number | null {
+  let quota = 0
+  let tokens = 0
+  for (const day of eachConsumptionDay(start, end)) {
+    const totals = dayQuotaTotals(points, day, now)
+    quota += totals.quota
+    tokens += totals.tokens
+  }
+  return quotaPerHundredMillionTokens(quota, tokens)
+}
+
 interface ChartTooltipDatum {
   hour: string
   series: string

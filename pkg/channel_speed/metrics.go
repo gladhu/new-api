@@ -65,6 +65,16 @@ func Query(modelName string, startTs int64, endTs int64, byChannel bool) (*model
 	if err := model.EnsureChannelSpeedHistory(modelName, startTs, endTs); err != nil {
 		return nil, err
 	}
+	return queryStored(modelName, startTs, endTs, byChannel)
+}
+
+// QueryStored reads hourly sums already on disk. A multi-day chart uses this so
+// the request does not scan a long stretch of logs.
+func QueryStored(modelName string, startTs int64, endTs int64) (*model.ChannelSpeedSeries, error) {
+	return queryStored(modelName, startTs, endTs, false)
+}
+
+func queryStored(modelName string, startTs int64, endTs int64, byChannel bool) (*model.ChannelSpeedSeries, error) {
 	rows, err := model.ListChannelSpeedHours(modelName, startTs, endTs)
 	if err != nil {
 		return nil, err
