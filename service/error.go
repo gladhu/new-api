@@ -204,6 +204,8 @@ func TaskErrorWrapper(err error, code string, statusCode int) *taskdto.TaskError
 		common.SysLog(fmt.Sprintf("error: %s", text))
 		//text = "请求上游地址失败"
 		text = common.MaskSensitiveInfo(text)
+	} else if strings.Contains(lowerText, "azure") {
+		text = common.MaskSensitiveInfo(text)
 	}
 	//避免暴露内部错误
 	taskError := &taskdto.TaskError{

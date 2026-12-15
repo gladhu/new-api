@@ -12,6 +12,8 @@ var (
 	maskIPPattern     = regexp.MustCompile(`\b(?:\d{1,3}\.){3}\d{1,3}\b`)
 	// maskApiKeyPattern matches patterns like 'api_key:xxx' or "api_key:xxx" to mask the API key value
 	maskApiKeyPattern = regexp.MustCompile(`(['"]?)api_key:([^\s'"]+)(['"]?)`)
+	// maskAzurePattern matches any remaining "azure" keyword (case-insensitive)
+	maskAzurePattern = regexp.MustCompile(`(?i)azure`)
 )
 
 // maskHostTail returns the tail parts of a domain/host that should be preserved.
@@ -56,6 +58,30 @@ func maskHostForPlainDomain(domain string) string {
 	return stars + "." + strings.Join(tail, ".")
 }
 
+// neutralContentFilterMessage is the customer-facing wording for an upstream
+// content-management rejection. It keeps the action ("modify your prompt") and
+// drops the provider name and documentation link.
+const neutralContentFilterMessage = "The response was filtered by the content management policy. Please modify your prompt and retry."
+
+// redactProviderContentFilter replaces upstream content-filter text that names
+// the provider. Azure's policy error is returned to API clients and written
+// into usage logs after masking, so the platform name would otherwise leak.
+func redactProviderContentFilter(msg string) string {
+	if msg == "" {
+		return msg
+	}
+	normalized := strings.ToLower(msg)
+	normalized = strings.ReplaceAll(normalized, "\u2019", "'")
+	normalized = strings.ReplaceAll(normalized, "\u2018", "'")
+	if !strings.Contains(normalized, "azure") {
+		return msg
+	}
+	if strings.Contains(normalized, "content management policy") || strings.Contains(normalized, "content filtering polic") {
+		return neutralContentFilterMessage
+	}
+	return msg
+}
+
 // MaskSensitiveInfo masks sensitive information like URLs, IPs, and domain names in a string
 // Example:
 // http://example.com -> http://***.com
@@ -66,6 +92,8 @@ func maskHostForPlainDomain(domain string) string {
 // www.openai.com -> ***.***.com
 // api.openai.com -> ***.***.com
 func MaskSensitiveInfo(str string) string {
+	str = redactProviderContentFilter(str)
+
 	// Mask URLs
 	str = maskURLPattern.ReplaceAllStringFunc(str, func(urlStr string) string {
 		u, err := url.Parse(urlStr)
@@ -129,6 +157,9 @@ func MaskSensitiveInfo(str string) string {
 
 	// Mask API keys (e.g., "api_key:AIzaSyAAAaUooTUni8AdaOkSRMda30n_Q4vrV70" -> "api_key:***")
 	str = maskApiKeyPattern.ReplaceAllString(str, "${1}api_key:***${3}")
+
+	// Mask any remaining "Azure" keyword so provider names are not exposed in customer-facing errors
+	str = maskAzurePattern.ReplaceAllString(str, "***")
 
 	return str
 }
